@@ -1,0 +1,16 @@
+node_modules/
+/main.js
+/main.js.map
+*.tsbuildinfo
+/.obsidian-cache/
+/logs/
+/.local/
+/.claude/
+/.codex/
+/CLAUDE.md
+/.env
+/.env.*
+.DS_Store
+/data.json
+/release/
+/provenance/

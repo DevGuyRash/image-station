@@ -1,0 +1,7 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"types": ["node", "mocha", "@wdio/globals/types", "wdio-obsidian-service"]
+	},
+	"include": ["./**/*.ts", "../../wdio.conf.mts", "../../src/worker.d.ts"]
+}
