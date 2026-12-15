@@ -17,6 +17,8 @@ const UNCHANGED: Record<UnchangedReason, string> = {
 
 interface Row {
 	element: HTMLElement;
+	thumb: HTMLElement;
+	name: HTMLElement;
 	note: HTMLElement;
 	size: HTMLElement;
 	signature: string;
@@ -153,14 +155,15 @@ export class OptimizeTab extends Component {
 				cls: "ims-row",
 				attr: { role: "option", tabindex: "0", "aria-selected": "false" },
 			});
-			if (file) createThumb(element, app, engine, file);
-			else
-				element
-					.createDiv({ cls: "ims-thumb" })
-					.createEl("img", { attr: { src: url, alt: "", loading: "lazy" } });
+			let thumb: HTMLElement;
+			if (file) thumb = createThumb(element, app, engine, file);
+			else {
+				thumb = element.createDiv({ cls: "ims-thumb" });
+				thumb.createEl("img", { attr: { src: url, alt: "", loading: "lazy" } });
+			}
 			const body = element.createDiv({ cls: "ims-row-body" });
 			const top = body.createDiv({ cls: "ims-row-top" });
-			top.createSpan({ cls: "ims-row-name", text: name, attr: { title: file?.path ?? name } });
+			const label = top.createSpan({ cls: "ims-row-name", text: name, attr: { title: file?.path ?? name } });
 			const sizeLabel = top.createSpan({ cls: "ims-row-size", text: formatBytes(size) });
 			body.createDiv({ cls: "ims-bar" }).createDiv({ cls: "ims-bar-fill" });
 			const note = body.createDiv({
@@ -184,7 +187,7 @@ export class OptimizeTab extends Component {
 					this.select(key);
 				}
 			});
-			this.rows.set(key, { element, note, size: sizeLabel, signature: "" });
+			this.rows.set(key, { element, thumb, name: label, note, size: sizeLabel, signature: "" });
 		}
 		this.renderProgress();
 		if (station.progress) return;
@@ -219,14 +222,28 @@ export class OptimizeTab extends Component {
 		if (!row || row.signature === signature) return;
 		row.signature = signature;
 		row.element.setAttribute("data-status", item.status);
-		if (item.status === "done" && item.sizeAfter !== undefined) {
+		if ((item.status === "done" || item.status === "ready") && item.sizeAfter !== undefined) {
 			row.element.setCssProps({ "--ims-now": String(item.sizeAfter / this.biggest) });
 			row.size.setText(`${formatBytes(item.sizeBefore)} to ${formatBytes(item.sizeAfter)}`);
 			row.note.setText(
 				`${describeChange(item.sizeBefore, item.sizeAfter)}${item.detail ? `, ${item.detail}` : ""}`,
 			);
+			if (item.status === "done" && item.newPath && item.newPath !== item.path)
+				this.showNewFile(row, item.newPath);
 		} else if (item.status === "working") row.note.setText("Working on it");
 		else row.note.setText(item.detail ?? (item.status === "cancelled" ? "Stopped before this one" : ""));
+	}
+
+	/** The old file is gone once its replacement is saved, and its thumbnail with it. */
+	private showNewFile(row: Row, path: string): void {
+		const { app, engine } = this.plugin;
+		const file = app.vault.getFileByPath(path);
+		if (!file) return;
+		row.name.setText(file.name);
+		row.name.title = path;
+		const thumb = createThumb(row.element, app, engine, file);
+		row.thumb.replaceWith(thumb);
+		row.thumb = thumb;
 	}
 
 	private renderSummary(): void {
@@ -246,7 +263,7 @@ export class OptimizeTab extends Component {
 			this.linkButton(this.summary, "Clear the list", () => station.clear());
 			return;
 		}
-		const done = progress.items.filter(({ status }) => status === "done");
+		const done = progress.items.filter(({ status }) => status === "done" || status === "ready");
 		const failed = progress.items.filter(({ status }) => status === "failed").length;
 		const before = done.reduce((sum, item) => sum + item.sizeBefore, 0);
 		const after = done.reduce((sum, item) => sum + (item.sizeAfter ?? 0), 0);
@@ -257,8 +274,12 @@ export class OptimizeTab extends Component {
 				attr: { max: String(progress.items.length) },
 			});
 			meter.value = settled;
+			const saved = formatBytes(Math.max(0, before - after));
 			this.summary.createSpan({
-				text: `${settled} of ${progress.items.length} finished. ${formatBytes(Math.max(0, before - after))} saved so far.`,
+				text:
+					settled < progress.items.length
+						? `${settled} of ${progress.items.length} finished. ${saved} smaller so far.`
+						: "Saving the pictures and updating your notes.",
 			});
 			return;
 		}

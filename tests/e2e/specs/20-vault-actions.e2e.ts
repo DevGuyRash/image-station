@@ -343,7 +343,7 @@ describe("vault integration", () => {
 					more.push(await v.createBinary("stopped" + i + ".png", new Uint8Array([5]).buffer));
 				const stopped = actions.optimize(more, settings.recipe);
 				stopped.onChange(({ items }) => {
-					if (items.some((item) => item.detail === "Ready to save.")) stopped.cancel();
+					if (items.some((item) => item.status === "ready")) stopped.cancel();
 				});
 				const { items, runId } = await stopped.done;
 				const finished = items.filter((item) => item.status === "done");

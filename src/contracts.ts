@@ -140,17 +140,18 @@ export interface Library {
 	isPicture(file: TFile): boolean;
 }
 
-export type JobItemStatus = "waiting" | "working" | "done" | "unchanged" | "failed" | "cancelled";
+/** `ready` pictures are compressed and wait to be saved together, so every note changes once. */
+export type JobItemStatus = "waiting" | "working" | "ready" | "done" | "unchanged" | "failed" | "cancelled";
 
 export interface JobItem {
 	path: string;
 	status: JobItemStatus;
 	sizeBefore: number;
-	/** Set once done. */
+	/** Set once ready. */
 	sizeAfter?: number;
-	/** Set once done; differs from `path` when the type changed. */
+	/** Set once ready; differs from `path` when the type changed. */
 	newPath?: string;
-	/** Plain sentence for `unchanged` and `failed`, or the winning technique for `done`. */
+	/** Plain sentence for `unchanged` and `failed`, or the winning technique for `ready` and `done`. */
 	detail?: string;
 }
 

@@ -130,8 +130,8 @@ export class StationSettingTab extends PluginSettingTab {
 						desc: "Used for quick actions and as the starting point in the station.",
 						aliases: ["smart", "quality", "webp", "avif", "jpeg", "png", "metadata", "resize"],
 						render: (setting) => {
-							const box = createDiv({ cls: "ims-settings-recipe" });
-							setting.settingEl.after(box);
+							setting.settingEl.addClass("ims-settings-method");
+							const box = setting.settingEl.createDiv({ cls: "ims-settings-recipe" });
 							const draw = () => {
 								box.empty();
 								renderRecipe(box, settings.recipe, (change) => {
@@ -143,7 +143,6 @@ export class StationSettingTab extends PluginSettingTab {
 								});
 							};
 							draw();
-							return () => box.remove();
 						},
 					},
 				],

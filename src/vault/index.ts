@@ -6,6 +6,7 @@ import type {
 	PictureEngine,
 	SettingsSource,
 	Recipe,
+	JobItemStatus,
 	JobProgress,
 	Job,
 	IncomingPicture,
@@ -14,7 +15,7 @@ import type {
 import type { Change } from "./changes";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
-import { join, decode, picture } from "./links";
+import { folder, join, decode, picture } from "./links";
 import { Names, namePattern, replaceExtension } from "./names";
 
 export interface VaultServices {
@@ -36,6 +37,8 @@ function covered(previous: Recipe | undefined, next: Recipe) {
 	const order = ["highest", "balanced", "smallest"];
 	return next.method === "lossless" || order.indexOf(next.fidelity) <= order.indexOf(previous.fidelity);
 }
+
+const unsettled = new Set<JobItemStatus>(["waiting", "working", "ready"]);
 
 export function createVaultServices(plugin: Plugin, engine: PictureEngine, settings: SettingsSource): VaultServices {
 	const library = new Catalog(plugin, settings),
@@ -118,7 +121,12 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 								: reserved.reserve(replaceExtension(item.path, result.extension));
 						// A Blob can leave memory while a large folder waits for its turn to be saved.
 						const bytes = new Blob([result.bytes.slice()]);
-						item.detail = "Ready to save.";
+						Object.assign(item, {
+							status: "ready",
+							newPath: to,
+							sizeAfter: bytes.size,
+							detail: result.technique,
+						});
 						changes.set(i, {
 							from: item.path,
 							to,
@@ -148,25 +156,17 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				const run = await history.commit("optimize", [...changes.values()]);
 				progress.runId = run.id;
 				progress.notesUpdated = run.notesUpdated;
-				for (const [i, c] of changes) {
-					Object.assign(items[i]!, {
-						status: "done",
-						newPath: c.to,
-						sizeAfter: c.bytes!.size,
-						detail: c.technique,
-					});
-					notify();
-				}
+				for (const i of changes.keys()) items[i]!.status = "done";
 			})
 			.catch((e) => {
 				for (const item of items)
-					if (["waiting", "working"].includes(item.status)) {
+					if (unsettled.has(item.status)) {
 						item.status = signal.aborted ? "cancelled" : "failed";
 						item.detail = message(e);
 					}
 			})
 			.then(() => {
-				for (const item of items) if (["waiting", "working"].includes(item.status)) item.status = "cancelled";
+				for (const item of items) if (unsettled.has(item.status)) item.status = "cancelled";
 				changes.clear();
 				active.delete(controller);
 				progress.finished = true;
@@ -255,16 +255,18 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				date = new Date();
 			const report = pattern.includes("{note}") ? await library.scan() : undefined;
 			const plan = [];
-			for (const [i, file] of files.entries()) {
+			const counts = new Map<string, number>();
+			for (const file of files) {
 				valid(file);
 				const note = report?.pictures.find((p) => p.file === file)?.uses[0]?.file.basename ?? "";
 				const size = /\{(width|height)\}/.test(pattern)
 					? await engine.inspect(await vault.readBinary(file), file.name)
 					: undefined;
-				plan.push({
-					file,
-					newPath: reserved.reserve(namePattern(pattern, file.path, note, i + 1, date, size)),
-				});
+				// Each note or folder in the name counts its own pictures from 1.
+				const series = (pattern.includes("{note}") ? note : "") + "\n" + folder(file.path);
+				const n = (counts.get(series) ?? 0) + 1;
+				counts.set(series, n);
+				plan.push({ file, newPath: reserved.reserve(namePattern(pattern, file.path, note, n, date, size)) });
 			}
 			return plan;
 		},

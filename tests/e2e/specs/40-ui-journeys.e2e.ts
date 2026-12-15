@@ -311,6 +311,29 @@ describe("the station", () => {
 		expect(await paths()).toContain("Garden 1.png");
 	});
 
+	it("numbers the pictures of each note from 1", async () => {
+		for (const [index, name] of ["a", "b", "c"].entries()) await createPicture(`${name}.png`, 300, 200, index + 1);
+		await createNote("Roses.md", "![[a.png]]\n![[c.png]]\n");
+		await createNote("Tulips.md", "![[b.png]]\n");
+		await openTab("library");
+		await browser.waitUntil(async () => (await $$(".ims-tile").length) === 3);
+		await $(".ims-tile").moveTo();
+		await $(".ims-tile-tick").click();
+		await press("Select all", ".ims-select-bar");
+		await press("Rename", ".ims-select-bar");
+		await expect($$(".ims-rename-row")).toBeElementsArrayOfSize(3);
+		await press("Rename", ".modal");
+		await browser.waitUntil(async () => (await readNote("Tulips.md")) === "![[Tulips 1.png]]\n");
+		expect(await paths()).toEqual([
+			"Roses 1.png",
+			"Roses 2.png",
+			"Roses.md",
+			"Start.md",
+			"Tulips 1.png",
+			"Tulips.md",
+		]);
+	});
+
 	it("remembers the station's choices only when asked", async () => {
 		await createPicture("a.png", 300, 200);
 		await withPlugin((plugin) => plugin.openOptimize(plugin.library.picturesUnder("", true)));
