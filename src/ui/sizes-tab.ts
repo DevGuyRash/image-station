@@ -1,4 +1,4 @@
-import { Component, debounce, setIcon, type TFile } from "obsidian";
+import { Component, debounce, setIcon, SliderComponent, type TFile } from "obsidian";
 import type { Align, SizeRule, SizeUnit, SizeValue } from "../contracts";
 import type ImageStation from "../main";
 import { chooseFolder, folderLabel } from "./dialogs";
@@ -237,12 +237,11 @@ export function renderSizeControl(
 	}
 	// A bare % height means the window height, the same thing vh says.
 	const unit = units.find((option) => option.unit === value.unit) ?? (value.unit === "%" ? units[0] : undefined);
-	const slider = row.createEl("input", {
-		type: "range",
-		cls: "slider",
-		attr: { min: "1", max: String(unit?.max ?? 100), "aria-label": name },
-	});
-	slider.value = String(value.value);
+	const slider = new SliderComponent(row)
+		.setLimits(1, unit?.max ?? 100, 1)
+		.setInstant(true)
+		.setValue(Math.min(value.value, unit?.max ?? 100));
+	slider.sliderEl.setAttribute("aria-label", name);
 	const number = row.createEl("input", {
 		type: "number",
 		cls: "ims-size-number",
@@ -257,12 +256,15 @@ export function renderSizeControl(
 	const update = (next: number) => {
 		if (!Number.isFinite(next) || next <= 0) return;
 		current = { ...current, value: next };
-		slider.value = String(next);
 		if (Number(number.value) !== next) number.value = String(next);
 		change(current, false);
 	};
-	slider.addEventListener("input", () => update(Number(slider.value)));
-	number.addEventListener("input", () => update(Number(number.value)));
+	slider.onChange(update);
+	number.addEventListener("input", () => {
+		const next = Number(number.value);
+		update(next);
+		if (next > 0) slider.setValue(next);
+	});
 	select.addEventListener("change", () => {
 		const next = units.find((option) => option.unit === select.value);
 		if (next) change({ value: next.start, unit: next.unit }, true);

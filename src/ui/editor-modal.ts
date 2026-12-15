@@ -1,4 +1,4 @@
-import { Modal, Notice, setIcon, Setting, type TFile } from "obsidian";
+import { Modal, Notice, setIcon, Setting, SliderComponent, type TFile } from "obsidian";
 import type { OutputFormat } from "../contracts";
 import type ImageStation from "../main";
 import { confirm } from "./dialogs";
@@ -485,9 +485,10 @@ class EditorModal extends Modal {
 			if (tool !== "cover") {
 				const label = box.createEl("label", { cls: "ims-editor-slider" });
 				label.createSpan({ text: tool === "text" ? "Text size" : "Thickness" });
-				const slider = label.createEl("input", { type: "range", cls: "slider", attr: { min: "1", max: "10" } });
-				slider.value = String(this.thickness);
-				slider.addEventListener("input", () => (this.thickness = Number(slider.value)));
+				new SliderComponent(label)
+					.setLimits(1, 10, 1)
+					.setValue(this.thickness)
+					.onChange((thickness) => (this.thickness = thickness));
 			}
 			const hints: Partial<Record<Tool, string>> = {
 				text: "Click where the text should start.",
@@ -500,15 +501,17 @@ class EditorModal extends Modal {
 	private renderAdjust(parent: HTMLElement, key: "brightness" | "contrast" | "saturation", name: string): void {
 		const label = parent.createEl("label", { cls: "ims-editor-slider" });
 		label.createSpan({ text: name });
-		const slider = label.createEl("input", { type: "range", cls: "slider", attr: { min: "-100", max: "100" } });
-		slider.value = String(this.state[key]);
 		let before: EditState | null = null;
-		slider.addEventListener("input", () => {
-			before ??= this.state;
-			this.state = { ...this.state, [key]: Number(slider.value) };
-			this.repaint();
-		});
-		slider.addEventListener("change", () => {
+		const slider = new SliderComponent(label)
+			.setLimits(-100, 100, 1)
+			.setInstant(true)
+			.setValue(this.state[key])
+			.onChange((value) => {
+				before ??= this.state;
+				this.state = { ...this.state, [key]: value };
+				this.repaint();
+			});
+		slider.sliderEl.addEventListener("change", () => {
 			const from = before;
 			before = null;
 			if (from && from[key] !== this.state[key]) this.commit(this.state, from);
