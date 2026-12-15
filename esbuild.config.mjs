@@ -37,6 +37,9 @@ const inlineWorker = {
 				write: false,
 				metafile: true,
 				plugins: [gzippedWasm],
+				define: { ...shared.define, process: "undefined" },
+				// Emscripten includes unreachable server-only branches.
+				alias: { fs: "./src/engine/empty.ts", path: "./src/engine/empty.ts", crypto: "./src/engine/empty.ts" },
 			});
 			return {
 				contents: result.outputFiles[0].text,

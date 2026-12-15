@@ -12,4 +12,6 @@ A pattern is ordinary text with tokens in braces. The file extension is kept aut
 | `{n}`                    | A counter starting at 1. `{nn}` and `{nnn}` pad it to two or three digits   |
 | `{width}` and `{height}` | The picture's size in pixels                                                |
 
+When you rename several pictures at once, each folder counts from 1. With `{note}` in the pattern, each note does too.
+
 Characters a file name cannot hold become `-`. A name that is already taken gets a number added.

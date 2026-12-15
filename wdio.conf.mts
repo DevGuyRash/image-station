@@ -15,7 +15,8 @@ export const config: WebdriverIO.Config = {
 	runner: "local",
 	framework: "mocha",
 	specs: ["./tests/e2e/specs/**/*.e2e.ts"],
-	maxInstances: Number(process.env.IMAGE_STATION_E2E_INSTANCES ?? 2),
+	// Two windows on one virtual screen cover each other, and a covered window stops drawing.
+	maxInstances: 1,
 	capabilities: [
 		{
 			browserName: "obsidian",

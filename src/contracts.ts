@@ -27,11 +27,16 @@ export interface Recipe {
 	format: OutputFormat;
 	/** 1 to 100. Used by `convert` only; ignored for PNG. */
 	quality: number;
+	/** Used by `convert` only: turns SVG drawings into the format too. Otherwise they are left as they are. */
+	drawings: boolean;
 	/** Used by `smart` and `same-type`. */
 	fidelity: Fidelity;
 	/** Longest side in pixels; larger pictures are scaled down. Null keeps every pixel. Never applies to SVG. */
 	maxEdge: number | null;
-	/** Keep camera details, capture date and location where the output type can hold them. */
+	/**
+	 * Keep camera details, capture date and location where the output type can hold them. When off they are removed
+	 * even from a picture that cannot be made smaller; `after.hasMetadata` says whether any are left.
+	 */
 	keepMetadata: boolean;
 	/** CSS hex colour placed behind transparent areas when the output is JPEG. */
 	matte: string;
@@ -51,7 +56,7 @@ export interface PictureInfo {
 	hasMetadata: boolean;
 }
 
-export type UnchangedReason = "already-small" | "animation" | "unsupported-for-method";
+export type UnchangedReason = "already-small" | "animation" | "drawing" | "editable" | "unsupported-for-method";
 
 export type OptimizeOutcome =
 	| {
@@ -140,17 +145,19 @@ export interface Library {
 	isPicture(file: TFile): boolean;
 }
 
-export type JobItemStatus = "waiting" | "working" | "done" | "unchanged" | "failed" | "cancelled";
+/** `ready` pictures are compressed and wait to be saved together, so every note changes once. */
+export type JobItemStatus = "waiting" | "working" | "ready" | "done" | "unchanged" | "failed" | "cancelled";
 
 export interface JobItem {
+	/** Where the picture is. For one that is not in the vault yet, the name or web address it was given. */
 	path: string;
 	status: JobItemStatus;
 	sizeBefore: number;
-	/** Set once done. */
+	/** Set once ready. */
 	sizeAfter?: number;
 	/** Set once done; differs from `path` when the type changed. */
 	newPath?: string;
-	/** Plain sentence for `unchanged` and `failed`, or the winning technique for `done`. */
+	/** Plain sentence for `unchanged` and `failed`, or the winning technique for `ready` and `done`. */
 	detail?: string;
 }
 
@@ -167,12 +174,13 @@ export interface Job {
 	readonly progress: JobProgress;
 	/** Called on every change; returns an unsubscribe function. */
 	onChange(listener: (progress: JobProgress) => void): () => void;
-	/** Finishes the picture being written, starts nothing new, and leaves every link working. */
+	/** Starts no further picture, saves the ones that are ready, and leaves every link working. */
 	cancel(): void;
 	/** Resolves when all work, including link updates, has stopped. Never rejects for a single bad picture. */
 	readonly done: Promise<JobProgress>;
 }
 
+/** Applies to changes made from now on. What is already stored keeps the time it was promised. */
 export type OriginalsPolicy = { keep: "days"; days: number } | { keep: "forever" } | { keep: "never" };
 
 export type RunAction = "optimize" | "edit" | "rename" | "add" | "merge" | "delete" | "download";
@@ -180,7 +188,7 @@ export type RunAction = "optimize" | "edit" | "rename" | "add" | "merge" | "dele
 export interface RunItem {
 	id: string;
 	originalPath: string;
-	/** Where the picture is now; null when the run removed it. */
+	/** Where the picture is now, also after someone moves it in Obsidian; null when the run removed it. */
 	currentPath: string | null;
 	sizeBefore: number;
 	sizeAfter: number;
@@ -197,6 +205,8 @@ export interface Run {
 	startedAt: number;
 	items: RunItem[];
 	notesUpdated: number;
+	/** When its originals are deleted, in epoch milliseconds; null keeps them until they are cleared. */
+	keptUntil: number | null;
 }
 
 export interface RestoreResult {
@@ -214,16 +224,19 @@ export interface History {
 	readOriginal(runId: string, itemId: string): Promise<ArrayBuffer | null>;
 	/** Bytes used by stored originals. */
 	storedBytes(): Promise<number>;
+	/** Deletes every stored earlier version of the picture that is now at `path`. */
+	forget(path: string): Promise<void>;
 	/** Deletes every stored original. The list of runs stays. */
 	clearOriginals(): Promise<void>;
-	/** Deletes originals older than the policy allows. */
+	/** Deletes originals whose time is up. */
 	prune(): Promise<void>;
 	onChange(listener: () => void): () => void;
 }
 
 export interface IncomingPicture {
 	name: string;
-	bytes: ArrayBuffer;
+	/** Read only when its turn comes, so a large folder of photos never has to fit in memory. */
+	bytes: Blob;
 }
 
 export interface RenamePlanItem {
@@ -234,14 +247,13 @@ export interface RenamePlanItem {
 /** Every operation that changes the vault. Each one records a run that History can put back. */
 export interface PictureActions {
 	optimize(files: TFile[], recipe: Recipe): Job;
-	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. */
-	add(
-		pictures: IncomingPicture[],
-		recipe: Recipe | null,
-		where: { folder: string | null; sourcePath: string },
-	): Promise<{ files: TFile[]; failed: { name: string; reason: string }[] }>;
-	/** Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. */
-	saveEdit(file: TFile, bytes: ArrayBuffer, extension: string, asCopy: boolean): Promise<TFile>;
+	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. Items keep the order given. */
+	add(pictures: IncomingPicture[], recipe: Recipe | null, where: { folder: string | null; sourcePath: string }): Job;
+	/**
+	 * Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. Without
+	 * `asCopy` it refuses when the picture no longer holds `opened`, the bytes the edit started from.
+	 */
+	saveEdit(file: TFile, bytes: ArrayBuffer, extension: string, asCopy: boolean, opened: ArrayBuffer): Promise<TFile>;
 	/** Expands a naming pattern; see docs/naming.md for the tokens. Resolves clashes inside the plan. */
 	planRename(files: TFile[], pattern: string): Promise<RenamePlanItem[]>;
 	rename(plan: RenamePlanItem[]): Promise<Run>;
@@ -249,10 +261,7 @@ export interface PictureActions {
 	mergeDuplicates(keep: TFile, others: TFile[]): Promise<Run>;
 	remove(files: TFile[]): Promise<Run>;
 	/** Downloads pictures linked from the web and points the notes at the local copies. */
-	saveWebPictures(
-		pictures: WebPicture[],
-		recipe: Recipe | null,
-	): Promise<{ run: Run | null; failed: { url: string; reason: string }[] }>;
+	saveWebPictures(pictures: WebPicture[], recipe: Recipe | null): Job;
 }
 
 // ---------------------------------------------------------------- display
@@ -292,6 +301,18 @@ export interface PictureLink {
 	note: TFile;
 	/** The embed element in the document. */
 	element: HTMLElement;
+	/** The picture shown, or null when it is on the web or missing. */
+	file: TFile | null;
+}
+
+export type SizeSource = "link" | "note" | "rule" | "none";
+
+export interface SizeExplanation {
+	size: PictureSize;
+	/** Where the width and height come from, or the place when neither is set. */
+	source: SizeSource;
+	alignSource: SizeSource;
+	rule?: SizeRule;
 }
 
 /**
@@ -302,10 +323,13 @@ export interface PictureLink {
 export interface Display {
 	/** Call after settings change; repaints every open note. */
 	refresh(): void;
-	/** Pictures a rule reaches right now. */
-	reachOf(rule: SizeRule): Promise<TFile[]>;
+	/**
+	 * Pictures in a rule's reach: those it sizes or places somewhere, and those that follow something closer instead.
+	 * A rule that is turned off is judged as if it were on.
+	 */
+	reachOf(rule: SizeRule): Promise<{ changed: TFile[]; kept: TFile[] }>;
 	/** The size in force for a picture on screen and where it comes from. */
-	explain(element: HTMLElement): { size: PictureSize; source: "link" | "note" | "rule" | "none"; rule?: SizeRule };
+	explain(element: HTMLElement): SizeExplanation;
 	/** The embed element for something inside or around it, or null. */
 	findPicture(target: EventTarget | null): PictureLink | null;
 	/** Rewrites the size in the link that produced this element. Null removes it. Keeps captions. */

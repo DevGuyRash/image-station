@@ -1,0 +1,655 @@
+import { browser, expect } from "@wdio/globals";
+import { readFileSync } from "node:fs";
+import type ImageStation from "../../../src/main";
+import { DEFAULT_RECIPE } from "../../../src/settings";
+
+const fixture = (name: string) => readFileSync("tests/fixtures/engine/" + name).toString("base64");
+describe("Picture engine", () => {
+	it("reads bytes despite misleading names, previews, converts and decodes each output", async () => {
+		for (const kind of ["png", "bmp", "ico", "tiff", "heic"]) {
+			const result = await browser.executeObsidian(
+				async ({ app }, base64, recipe) => {
+					const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } })
+						.plugins.plugins["image-station"]!;
+					const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer;
+					const info = await engine.inspect(bytes, "wrong.jpg");
+					const preview = await createImageBitmap(await engine.preview(bytes, "wrong.jpg", 24));
+					const ctx = new OffscreenCanvas(24, 16).getContext("2d")!;
+					ctx.drawImage(preview, 0, 0);
+					const top = ctx.getImageData(12, 1, 1, 1).data,
+						bottom = ctx.getImageData(12, 14, 1, 1).data;
+					if (top[0]! < 210 || top[1]! < 110 || bottom[2]! < 85 || bottom[1]! > 45)
+						throw new Error("Wrong gradient in " + info.kind);
+					const formats = [];
+					if (info.kind === "png")
+						for (const format of ["png", "jpeg", "webp", "avif"] as const) {
+							const out = await engine.optimize(bytes, "wrong.jpg", {
+								...recipe,
+								method: "convert",
+								maxEdge: 48,
+								format,
+							});
+							if (out.status === "optimized") {
+								const check = await createImageBitmap(new Blob([out.bytes]));
+								formats.push([
+									(await engine.inspect(out.bytes.buffer, "wrong")).kind,
+									check.width,
+									check.height,
+								]);
+							}
+						}
+					return [info.kind, info.width, info.height, preview.width, preview.height, formats];
+				},
+				fixture("sample." + kind),
+				DEFAULT_RECIPE,
+			);
+			expect(result).toEqual([
+				kind,
+				96,
+				64,
+				24,
+				16,
+				kind === "png" ? ["png", "jpeg", "webp", "avif"].map((k) => [k, 48, 32]) : [],
+			]);
+		}
+	});
+});
+
+describe("Displayed pixels", () => {
+	it("preserves composited GIF frames, timing and finite looping and refuses to flatten animations", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				async function frames(data: Uint8Array<ArrayBuffer>, type: string) {
+					const decoder = new ImageDecoder({ data, type });
+					await decoder.tracks.ready;
+					const track = decoder.tracks.selectedTrack!;
+					const loops = track.repetitionCount;
+					const result = [];
+					for (let i = 0; i < track.frameCount; i++) {
+						const { image } = await decoder.decode({ frameIndex: i });
+						const ctx = new OffscreenCanvas(128, 96).getContext("2d")!;
+						ctx.drawImage(image, 0, 0);
+						const hash = await crypto.subtle.digest("SHA-256", ctx.getImageData(0, 0, 128, 96).data);
+						result.push([image.duration, ...new Uint8Array(hash)]);
+						image.close();
+					}
+					decoder.close();
+					return { loops, result };
+				}
+				const still = await engine.optimize(bytes.buffer, "wrong", {
+					...recipe,
+					method: "convert",
+					format: "png",
+				});
+				const out = await engine.optimize(bytes.buffer, "wrong", recipe);
+				if (out.status !== "optimized") return out;
+				const input = await frames(bytes, "image/gif");
+				const output = await frames(out.bytes, "image/webp");
+				const again = await engine.optimize(out.bytes.buffer, "wrong", recipe);
+				return {
+					still: still.status === "unchanged" && still.reason,
+					again: again.status === "unchanged" && again.reason,
+					kind: out.kind,
+					smaller: out.bytes.length < bytes.length,
+					input,
+					output,
+				};
+			},
+			fixture("sequence.gif"),
+			DEFAULT_RECIPE,
+		);
+		expect(result).toMatchObject({ still: "animation", again: "animation", kind: "webp", smaller: true });
+		if ("input" in result) {
+			expect(result.input.loops).toEqual(2);
+			expect(result.input.result.map((x) => x[0])).toEqual([80000, 120000, 180000, 230000]);
+			expect(result.output).toEqual(result.input);
+		}
+	});
+	it("applies orientation exactly once and carries reset EXIF and XMP through JPEG, PNG and WebP", async () => {
+		const results = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				let b = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const rows = [];
+				for (const format of ["png", "webp", "jpeg"] as const) {
+					const out = await engine.optimize(b.buffer, "test", {
+						...recipe,
+						method: "convert",
+						format,
+						keepMetadata: true,
+					});
+					if (out.status !== "optimized") throw new Error();
+					b = out.bytes;
+					const bitmap = await createImageBitmap(new Blob([b]));
+					const ctx = new OffscreenCanvas(50, 80).getContext("2d")!;
+					ctx.drawImage(bitmap, 0, 0);
+					const xml = new TextDecoder().decode(b);
+					rows.push([
+						out.before.width,
+						out.before.height,
+						bitmap.width,
+						bitmap.height,
+						ctx.getImageData(20, 10, 1, 1).data[0]! > 230,
+						ctx.getImageData(20, 60, 1, 1).data[2]! > 230,
+						out.after.hasMetadata,
+						xml.includes("Test-camera"),
+						xml.includes('tiff:Orientation="1"'),
+						xml.includes("II*"),
+					]);
+				}
+				return rows;
+			},
+			fixture("oriented.jpg"),
+			DEFAULT_RECIPE,
+		);
+		expect(results).toEqual(Array(3).fill([50, 80, 50, 80, true, true, true, true, true, true]));
+	});
+	it("rewrites an embedded picture without changing the SVG structure, keeps animations and rasterizes only on request", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const ctx = new OffscreenCanvas(480, 320).getContext("2d")!;
+			ctx.fillStyle = "#ff0000";
+			ctx.fillRect(0, 0, 480, 320);
+			const encoded = await (await ctx.canvas.convertToBlob()).arrayBuffer();
+			const svg =
+				'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320"><style>text{font-size:12px}</style><image id="photo" width="480" height="320" href="data:image/png;base64,' +
+				btoa(String.fromCharCode(...new Uint8Array(encoded))) +
+				'"/><text x="30" y="40">Small label</text></svg>';
+			const bytes = new TextEncoder().encode(svg).buffer;
+			const out = await engine.optimize(bytes, "test", recipe);
+			const converted = await engine.optimize(bytes, "test", {
+				...recipe,
+				method: "convert",
+				drawings: true,
+				format: "png",
+				maxEdge: 1,
+			});
+			const left = await engine.optimize(bytes, "test", { ...recipe, method: "convert" });
+			const animated = await engine.optimize(
+				new TextEncoder().encode(
+					svg.replace("</svg>", '<animate attributeName="opacity" dur="1s" values="0;1"/></svg>'),
+				).buffer,
+				"a",
+				{ ...recipe, method: "convert" },
+			);
+			if (out.status !== "optimized" || converted.status !== "optimized") return null;
+			const text = new TextDecoder().decode(out.bytes);
+			return [
+				out.kind,
+				out.bytes.length < bytes.byteLength,
+				out.similarity,
+				text.replace(/data:image[^"]+/, "") === svg.replace(/data:image[^"]+/, ""),
+				converted.kind,
+				converted.after.width,
+				converted.after.height,
+				animated.status === "unchanged" && animated.reason,
+				left.status === "unchanged" && left.reason,
+			];
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(["svg", true, 1, true, "png", 480, 320, "animation", "drawing"]);
+	});
+});
+
+describe("Colour profiles", () => {
+	it("retains colours beyond sRGB on a Display P3 canvas", async () => {
+		const channels = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(64, 64);
+			const ctx = canvas.getContext("2d", { colorSpace: "display-p3" })!;
+			ctx.fillStyle = "color(display-p3 1 0.2 0.1)";
+			ctx.fillRect(0, 0, 64, 64);
+			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
+			const rows = [];
+			for (const format of ["png", "jpeg", "webp", "avif"] as const) {
+				const result = await engine.optimize(bytes, "test", {
+					...recipe,
+					method: "convert",
+					format,
+					quality: 95,
+				});
+				if (result.status !== "optimized") throw new Error();
+				const img = await createImageBitmap(new Blob([result.bytes]));
+				ctx.drawImage(img, 0, 0);
+				rows.push([...ctx.getImageData(0, 0, 1, 1, { colorSpace: "display-p3" }).data]);
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		for (const [red, green, blue] of channels) {
+			expect(red).toBeGreaterThan(248);
+			expect(Math.abs(green! - 51)).toBeLessThan(6);
+			expect(Math.abs(blue! - 26)).toBeLessThan(6);
+		}
+	});
+});
+
+describe("Optimization and worker lifetime", () => {
+	it("keeps displayed RGBA exactly, writes a palette and honours the savings threshold and matte", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(321, 225),
+				ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+			ctx.fillStyle = "#00ff00";
+			ctx.fillRect(40, 40, 160, 90);
+			ctx.fillStyle = "rgb(0 0 255 / 50%)";
+			ctx.fillRect(150, 100, 140, 90);
+			const pixels = ctx.getImageData(0, 0, 321, 225);
+			const bytes = await engine.encode(pixels, "png", 100);
+			const results = [];
+			for (const method of ["lossless", "same-type", "smart", "convert"] as const) {
+				const out = await engine.optimize(bytes.buffer, "test", {
+					...recipe,
+					method,
+					format: "jpeg",
+					quality: 96,
+					matte: "#ff0000",
+				});
+				if (out.status !== "optimized") throw new Error(method);
+				const image = await createImageBitmap(new Blob([out.bytes]));
+				ctx.clearRect(0, 0, 321, 225);
+				ctx.drawImage(image, 0, 0);
+				const data = ctx.getImageData(0, 0, 321, 225).data;
+				results.push([
+					method,
+					out.kind,
+					out.bytes.length < bytes.length,
+					out.after.transparent,
+					method === "convert" ? data[0]! > 240 && data[1]! < 10 : data.every((v, i) => v === pixels.data[i]),
+					method === "same-type" ? out.bytes[25] : null,
+				]);
+			}
+			const skipped = await engine.optimize(bytes.buffer, "test", { ...recipe, minSavingPercent: 100 });
+			return [results, skipped.status === "unchanged" && skipped.reason];
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual([
+			[
+				["lossless", expect.stringMatching(/png|webp/), true, true, true, null],
+				["same-type", "png", true, true, true, 3],
+				["smart", expect.stringMatching(/png|webp/), true, true, true, null],
+				["convert", "jpeg", false, false, true, null],
+			],
+			"already-small",
+		]);
+	});
+	it("cancels running and waiting work, rejects bad inputs and starts a replacement worker", async () => {
+		const result = await browser.executeObsidian(async ({ app }, base64) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+			const error = (e: Error) => e.name;
+			const controller = new AbortController();
+			const tasks = Array.from({ length: engine.concurrency + 2 }, () =>
+				engine.encode(new ImageData(512, 512), "avif", 100, { signal: controller.signal }).catch(error),
+			);
+			controller.abort();
+			const cancelled = await Promise.all(tasks);
+			const huge = bytes.slice();
+			new DataView(huge.buffer).setUint32(16, 9999999);
+			const bad = await Promise.all(
+				[huge.buffer, bytes.slice(0, -10).buffer, new ArrayBuffer(5)].map((b) =>
+					engine.inspect(b, "test.png").catch(error),
+				),
+			);
+			const info = await engine.inspect(bytes.buffer, "no extension");
+			return [cancelled.every((x) => x === "AbortError"), bad, info.kind, info.width];
+		}, fixture("sample.png"));
+		expect(result).toEqual([true, ["PictureError", "PictureError", "PictureError"], "png", 96]);
+	});
+	it("spends more bytes at higher fidelity on a textured picture", async () => {
+		const results = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(420, 300);
+			let seed = 7;
+			for (let i = 0; i < image.data.length; i += 4) {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				const value = seed >>> 24;
+				image.data.set([value, value, value, 255], i);
+			}
+			const input = await engine.encode(image, "png", 100),
+				rows = [];
+			for (const fidelity of ["highest", "balanced", "smallest"] as const) {
+				const out = await engine.optimize(input.buffer, "texture", { ...recipe, fidelity });
+				if (out.status !== "optimized") throw new Error(fidelity);
+				rows.push({ size: out.bytes.length, score: out.similarity });
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		expect(results[0]!.size).toBeGreaterThan(results[1]!.size * 1.1);
+		expect(results[1]!.size).toBeGreaterThan(results[2]!.size * 1.1);
+		expect(results[0]!.score).toBeGreaterThan(0.984);
+		expect(results[1]!.score).toBeGreaterThan(0.954);
+		expect(results[2]!.score).toBeGreaterThan(0.889);
+	});
+});
+
+describe("Same-type output", () => {
+	it("shrinks JPEG, WebP and AVIF at the requested edge without switching types", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(480, 320),
+				ctx = canvas.getContext("2d")!;
+			for (let x = 0; x < 480; x++) {
+				ctx.fillStyle = "rgb(" + (x % 256) + ",80," + Math.floor(x / 2) + ")";
+				ctx.fillRect(x, 0, 1, 320);
+			}
+			const rows = [];
+			for (const format of ["jpeg", "webp", "avif"] as const) {
+				const input = await engine.encode(ctx.getImageData(0, 0, 480, 320), format, 98);
+				const out = await engine.optimize(input.buffer, "test.jpeg", {
+					...recipe,
+					method: "same-type",
+					maxEdge: 120,
+					fidelity: "smallest",
+				});
+				if (out.status !== "optimized") throw new Error(format);
+				const info = await engine.inspect(out.bytes.buffer, "test");
+				rows.push([info.kind, out.extension, info.width, info.height, out.bytes.length < input.length]);
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(["jpeg", "webp", "avif"].map((k) => [k, k, 120, 80, true]));
+	});
+	it("keeps SVG labels, styles, masks, filters and identifiers while compacting markup", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const text =
+				'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><!-- removable comment padding for this example --><defs><mask id="m"><rect width="160" height="90" fill="white"/></mask><filter id="f"><feGaussianBlur stdDeviation="0.4"/></filter></defs><style>text{font-family:serif}</style><text      x = "12"    y = "38" mask="url(#m)" filter="url(#f)">A   B</text></svg>';
+			const out = await engine.optimize(new TextEncoder().encode(text).buffer, "test", {
+				...recipe,
+				method: "same-type",
+			});
+			if (out.status !== "optimized") return null;
+			return [
+				out.kind,
+				out.similarity,
+				new TextDecoder().decode(out.bytes) ===
+					text.replace(/<!--.*?-->/, "").replace('      x = "12"    y = ', ' x="12" y='),
+			];
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(["svg", 1, true]);
+	});
+});
+
+describe("Camera details", () => {
+	const recipe = DEFAULT_RECIPE;
+
+	it("removes them from pictures that cannot get any smaller, without turning or changing the picture", async () => {
+		const rows = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const pixels = async (bytes: BufferSource) => {
+					const bitmap = await createImageBitmap(new Blob([bytes]));
+					const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+					ctx.drawImage(bitmap, 0, 0);
+					return [
+						bitmap.width,
+						bitmap.height,
+						...ctx.getImageData(0, 0, bitmap.width, bitmap.height).data,
+					].join();
+				};
+				const rows = [];
+				for (const kind of ["jpeg", "png", "webp"] as const) {
+					const withDetails =
+						kind === "jpeg"
+							? photo
+							: await engine
+									.optimize(photo.slice().buffer, "a", {
+										...recipe,
+										method: "convert",
+										format: kind,
+										keepMetadata: true,
+									})
+									.then((out) => (out.status === "optimized" ? out.bytes : null));
+					if (!withDetails) throw new Error("not converted");
+					// Nothing can save this much, so only the details can change.
+					const strict = { ...recipe, method: "same-type" as const, minSavingPercent: 90 };
+					const out = await engine.optimize(withDetails.slice().buffer, "a", strict);
+					const kept = await engine.optimize(withDetails.slice().buffer, "a", {
+						...strict,
+						keepMetadata: true,
+					});
+					if (out.status !== "optimized") throw new Error(kind + " still has its details");
+					const text = new TextDecoder("latin1").decode(out.bytes);
+					rows.push([
+						out.before.hasMetadata,
+						out.after.hasMetadata,
+						(await engine.inspect(out.bytes.slice().buffer, "a")).hasMetadata,
+						text.includes("Test-camera"),
+						(await pixels(out.bytes)) === (await pixels(withDetails)),
+						kept.status,
+					]);
+				}
+				return rows;
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(rows).toEqual(Array(3).fill([true, false, false, false, true, "unchanged"]));
+	});
+
+	it("removes a location from a drawing and from the pictures inside it", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const drawing = (metadata: string) =>
+					new TextEncoder().encode(
+						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 160">' +
+							metadata +
+							'<image width="100" height="160" href="data:image/jpeg;base64,' +
+							base64 +
+							'"/><text x="5" y="20">metadata</text></svg>',
+					).buffer;
+				const metadata =
+					'<metadata id="m" xmlns:exif="http://ns.adobe.com/exif/1.0/"><exif:GPSLatitude>51.5</exif:GPSLatitude></metadata>';
+				const out = await engine.optimize(drawing(metadata), "a", { ...recipe, minSavingPercent: 90 });
+				const kept = await engine.optimize(drawing(metadata), "a", { ...recipe, keepMetadata: true });
+				if (out.status !== "optimized") return null;
+				const text = new TextDecoder().decode(out.bytes);
+				return [
+					out.after.hasMetadata,
+					text.includes("GPS"),
+					text.includes(">metadata</text>"),
+					(await engine.inspect(out.bytes.slice().buffer, "a")).hasMetadata,
+					kept.status === "unchanged" || new TextDecoder().decode(kept.bytes).includes("GPSLatitude"),
+				];
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual([false, false, true, false, true]);
+	});
+
+	it("reaches pictures inside a drawing that names its elements with a prefix, and says when details stay", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = `data:image/jpeg;base64,${base64}`;
+				const drawing = (body: string) =>
+					new TextEncoder().encode(
+						'<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 100 160"><!-- padding to take out -->' +
+							body +
+							"</svg>",
+					).buffer;
+				const image = await engine.optimize(
+					drawing(`<s:image width="100" height="160" href="${photo}"/>`),
+					"a",
+					{ ...recipe, minSavingPercent: 0 },
+				);
+				const style = await engine.optimize(
+					drawing(
+						`<s:style>.a{fill:red;background:url(${photo})}</s:style><s:rect class="a" width="9" height="9"/>`,
+					),
+					"a",
+					{ ...recipe, minSavingPercent: 0 },
+				);
+				return [image, style].map((out) => out.status === "optimized" && out.after.hasMetadata);
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual([false, true]);
+	});
+
+	it("leaves a photo that holds a second picture whole when nothing may be lost", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const index = [255, 226, 0, 14, 77, 80, 70, 0, 73, 73, 42, 0, 8, 0, 0, 0];
+				const pair = await new Blob([
+					photo.slice(0, 2),
+					new Uint8Array(index),
+					photo.slice(2),
+					photo,
+				]).arrayBuffer();
+				const whole = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "lossless" });
+				const shrunk = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "same-type" });
+				return [
+					whole.status === "unchanged" && whole.reason,
+					whole.before.hasMetadata,
+					shrunk.status === "optimized" && shrunk.after.hasMetadata,
+				];
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual(["unsupported-for-method", true, false]);
+	});
+
+	it("finds what ImageMagick writes about a photo, and reads a JPEG with a full Photoshop block", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const canvas = new OffscreenCanvas(40, 30);
+				canvas.getContext("2d")!.fillRect(5, 5, 20, 9);
+				const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+				const withText = (type: string, key: string) => {
+					const text = new TextEncoder().encode(type + key + "\0" + "some value");
+					const size = new DataView(new ArrayBuffer(4));
+					size.setUint32(0, text.length - 4);
+					// The header ends at byte 33. Readers here do not check the sum that follows a chunk.
+					return new Blob([png.slice(0, 33), size, text, new Uint8Array(4), png.slice(33)]).arrayBuffer();
+				};
+				const found = [];
+				for (const [type, key] of [
+					["zTXt", "Raw profile type exif"],
+					["iTXt", "Raw profile type iptc"],
+					["tEXt", "exif:GPSLatitude"],
+					["tEXt", "date:create"],
+				] as const)
+					found.push((await engine.inspect(await withText(type, key), "a.png")).hasMetadata);
+				const bare = await engine.optimize(await withText("zTXt", "Raw profile type exif"), "a.png", {
+					...recipe,
+					method: "same-type",
+				});
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const block = new Uint8Array([255, 237, 255, 255, ...new Uint8Array(65533)]);
+				const full = await new Blob([photo.slice(0, 2), block, photo.slice(2)]).arrayBuffer();
+				return {
+					found,
+					cleaned: bare.status === "optimized" && !bare.after.hasMetadata,
+					width: (await engine.inspect(full, "a.jpg")).width > 0,
+				};
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual({ found: [true, true, true, false], cleaned: true, width: true });
+	});
+
+	it("keeps drawings that their app can still open, unless asked to flatten them", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const scene =
+				"<!-- payload-type:application/vnd.excalidraw+json --><!-- payload-start -->QUJD<!-- payload-end -->";
+			const svg = new TextEncoder().encode(
+				`<svg   xmlns="http://www.w3.org/2000/svg"     viewBox="0 0 90 60"><metadata>${scene}</metadata>` +
+					'<rect     width="40"      height="20"      fill="red"/></svg>',
+			).buffer;
+			const drawing = await engine.optimize(svg, "a.svg", { ...recipe, minSavingPercent: 0 });
+			const canvas = new OffscreenCanvas(40, 30);
+			canvas.getContext("2d")!.fillRect(5, 5, 20, 9);
+			const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+			const text = new TextEncoder().encode("tEXtmxfile\0<mxfile/>");
+			const size = new DataView(new ArrayBuffer(4));
+			size.setUint32(0, text.length - 4);
+			const diagram = await new Blob([
+				png.slice(0, 33),
+				size,
+				text,
+				new Uint8Array(4),
+				png.slice(33),
+			]).arrayBuffer();
+			const reasons = [];
+			for (const choice of [{}, { method: "convert" }, { method: "convert", drawings: true }] as const) {
+				const out = await engine.optimize(diagram.slice(0), "a.png", { ...recipe, ...choice });
+				reasons.push(out.status === "unchanged" ? out.reason : out.status);
+			}
+			return {
+				drawing: drawing.status === "optimized" && new TextDecoder().decode(drawing.bytes).includes(scene),
+				reasons,
+			};
+		}, recipe);
+		expect(result).toEqual({ drawing: true, reasons: ["editable", "editable", "optimized"] });
+	});
+
+	it("leaves pictures with finer colour steps alone when every pixel must stay", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const chunk = (id: string, data: Uint8Array) => {
+				const body = new Uint8Array([...new TextEncoder().encode(id), ...data]);
+				let crc = -1;
+				for (const value of body) {
+					crc ^= value;
+					for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+				}
+				const out = new DataView(new ArrayBuffer(body.length + 8));
+				out.setUint32(0, data.length);
+				new Uint8Array(out.buffer).set(body, 4);
+				out.setUint32(body.length + 4, ~crc >>> 0);
+				return new Uint8Array(out.buffer);
+			};
+			const size = 64;
+			const head = new Uint8Array([0, 0, 0, size, 0, 0, 0, size, 16, 0, 0, 0, 0]);
+			const rows = new Uint8Array(size * (1 + size * 2));
+			for (let y = 0; y < size; y++)
+				for (let x = 0; x < size; x++) {
+					rows[y * (1 + size * 2) + 1 + x * 2] = y * 4;
+					rows[y * (1 + size * 2) + 2 + x * 2] = x * 4;
+				}
+			const packed = await new Response(
+				new Blob([rows]).stream().pipeThrough(new CompressionStream("deflate")),
+			).arrayBuffer();
+			const picture = await new Blob([
+				new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+				chunk("IHDR", head),
+				chunk("IDAT", new Uint8Array(packed)),
+				chunk("IEND", new Uint8Array()),
+			]).arrayBuffer();
+			const exact = await engine.optimize(picture.slice(0), "a", { ...recipe, method: "lossless" });
+			const smart = await engine.optimize(picture.slice(0), "a", { ...recipe, minSavingPercent: 0 });
+			return [
+				exact.status === "unchanged" && exact.reason,
+				smart.status === "optimized" && smart.technique.includes("every pixel"),
+			];
+		}, recipe);
+		expect(result).toEqual(["unsupported-for-method", false]);
+	});
+});
