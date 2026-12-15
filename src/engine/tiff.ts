@@ -63,6 +63,7 @@ export async function readTiff(b: Bytes, h: Header, mobile: boolean) {
 	const tag = (id: number) => tags["t" + id]?.[0] ?? 0;
 	dimensions(tag(256), tag(257), mobile);
 	if (tags.t322) dimensions(tag(322), tag(323), mobile);
+	h.deep = tag(258) > 8;
 	requireValid(
 		tag(258) <= 16 &&
 			tag(277) <= 4 &&

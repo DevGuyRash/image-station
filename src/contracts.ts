@@ -27,11 +27,16 @@ export interface Recipe {
 	format: OutputFormat;
 	/** 1 to 100. Used by `convert` only; ignored for PNG. */
 	quality: number;
+	/** Used by `convert` only: turns SVG drawings into the format too. Otherwise they are left as they are. */
+	drawings: boolean;
 	/** Used by `smart` and `same-type`. */
 	fidelity: Fidelity;
 	/** Longest side in pixels; larger pictures are scaled down. Null keeps every pixel. Never applies to SVG. */
 	maxEdge: number | null;
-	/** Keep camera details, capture date and location where the output type can hold them. */
+	/**
+	 * Keep camera details, capture date and location where the output type can hold them. When off they are removed
+	 * even from a picture that cannot be made smaller; `after.hasMetadata` says whether any are left.
+	 */
 	keepMetadata: boolean;
 	/** CSS hex colour placed behind transparent areas when the output is JPEG. */
 	matte: string;
@@ -51,7 +56,7 @@ export interface PictureInfo {
 	hasMetadata: boolean;
 }
 
-export type UnchangedReason = "already-small" | "animation" | "unsupported-for-method";
+export type UnchangedReason = "already-small" | "animation" | "drawing" | "unsupported-for-method";
 
 export type OptimizeOutcome =
 	| {

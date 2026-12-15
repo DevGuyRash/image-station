@@ -194,6 +194,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						{
 							"already-small": "Already small enough.",
 							animation: "Kept the animation.",
+							drawing: 'Drawings are left as they are unless you turn on "Convert drawings too".',
 							"unsupported-for-method": "Try another method for this picture.",
 						}[result.reason],
 					);

@@ -165,9 +165,11 @@ describe("Displayed pixels", () => {
 			const converted = await engine.optimize(bytes, "test", {
 				...recipe,
 				method: "convert",
+				drawings: true,
 				format: "png",
 				maxEdge: 1,
 			});
+			const left = await engine.optimize(bytes, "test", { ...recipe, method: "convert" });
 			const animated = await engine.optimize(
 				new TextEncoder().encode(
 					svg.replace("</svg>", '<animate attributeName="opacity" dur="1s" values="0;1"/></svg>'),
@@ -186,9 +188,10 @@ describe("Displayed pixels", () => {
 				converted.after.width,
 				converted.after.height,
 				animated.status === "unchanged" && animated.reason,
+				left.status === "unchanged" && left.reason,
 			];
 		}, DEFAULT_RECIPE);
-		expect(result).toEqual(["svg", true, 1, true, "png", 480, 320, "animation"]);
+		expect(result).toEqual(["svg", true, 1, true, "png", 480, 320, "animation", "drawing"]);
 	});
 });
 
@@ -373,5 +376,142 @@ describe("Same-type output", () => {
 			];
 		}, DEFAULT_RECIPE);
 		expect(result).toEqual(["svg", 1, true]);
+	});
+});
+
+describe("Camera details", () => {
+	const recipe = DEFAULT_RECIPE;
+
+	it("removes them from pictures that cannot get any smaller, without turning or changing the picture", async () => {
+		const rows = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const pixels = async (bytes: BufferSource) => {
+					const bitmap = await createImageBitmap(new Blob([bytes]));
+					const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+					ctx.drawImage(bitmap, 0, 0);
+					return [
+						bitmap.width,
+						bitmap.height,
+						...ctx.getImageData(0, 0, bitmap.width, bitmap.height).data,
+					].join();
+				};
+				const rows = [];
+				for (const kind of ["jpeg", "png", "webp"] as const) {
+					const withDetails =
+						kind === "jpeg"
+							? photo
+							: await engine
+									.optimize(photo.slice().buffer, "a", {
+										...recipe,
+										method: "convert",
+										format: kind,
+										keepMetadata: true,
+									})
+									.then((out) => (out.status === "optimized" ? out.bytes : null));
+					if (!withDetails) throw new Error("not converted");
+					// Nothing can save this much, so only the details can change.
+					const strict = { ...recipe, method: "same-type" as const, minSavingPercent: 90 };
+					const out = await engine.optimize(withDetails.slice().buffer, "a", strict);
+					const kept = await engine.optimize(withDetails.slice().buffer, "a", {
+						...strict,
+						keepMetadata: true,
+					});
+					if (out.status !== "optimized") throw new Error(kind + " still has its details");
+					const text = new TextDecoder("latin1").decode(out.bytes);
+					rows.push([
+						out.before.hasMetadata,
+						out.after.hasMetadata,
+						(await engine.inspect(out.bytes.slice().buffer, "a")).hasMetadata,
+						text.includes("Test-camera"),
+						(await pixels(out.bytes)) === (await pixels(withDetails)),
+						kept.status,
+					]);
+				}
+				return rows;
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(rows).toEqual(Array(3).fill([true, false, false, false, true, "unchanged"]));
+	});
+
+	it("removes a location from a drawing and from the pictures inside it", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const drawing = (metadata: string) =>
+					new TextEncoder().encode(
+						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 160">' +
+							metadata +
+							'<image width="100" height="160" href="data:image/jpeg;base64,' +
+							base64 +
+							'"/><text x="5" y="20">metadata</text></svg>',
+					).buffer;
+				const metadata =
+					'<metadata id="m" xmlns:exif="http://ns.adobe.com/exif/1.0/"><exif:GPSLatitude>51.5</exif:GPSLatitude></metadata>';
+				const out = await engine.optimize(drawing(metadata), "a", { ...recipe, minSavingPercent: 90 });
+				const kept = await engine.optimize(drawing(metadata), "a", { ...recipe, keepMetadata: true });
+				if (out.status !== "optimized") return null;
+				const text = new TextDecoder().decode(out.bytes);
+				return [
+					out.after.hasMetadata,
+					text.includes("GPS"),
+					text.includes(">metadata</text>"),
+					(await engine.inspect(out.bytes.slice().buffer, "a")).hasMetadata,
+					kept.status === "unchanged" || new TextDecoder().decode(kept.bytes).includes("GPSLatitude"),
+				];
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual([false, false, true, false, true]);
+	});
+
+	it("leaves pictures with finer colour steps alone when every pixel must stay", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const chunk = (id: string, data: Uint8Array) => {
+				const body = new Uint8Array([...new TextEncoder().encode(id), ...data]);
+				let crc = -1;
+				for (const value of body) {
+					crc ^= value;
+					for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+				}
+				const out = new DataView(new ArrayBuffer(body.length + 8));
+				out.setUint32(0, data.length);
+				new Uint8Array(out.buffer).set(body, 4);
+				out.setUint32(body.length + 4, ~crc >>> 0);
+				return new Uint8Array(out.buffer);
+			};
+			const size = 64;
+			const head = new Uint8Array([0, 0, 0, size, 0, 0, 0, size, 16, 0, 0, 0, 0]);
+			const rows = new Uint8Array(size * (1 + size * 2));
+			for (let y = 0; y < size; y++)
+				for (let x = 0; x < size; x++) {
+					rows[y * (1 + size * 2) + 1 + x * 2] = y * 4;
+					rows[y * (1 + size * 2) + 2 + x * 2] = x * 4;
+				}
+			const packed = await new Response(
+				new Blob([rows]).stream().pipeThrough(new CompressionStream("deflate")),
+			).arrayBuffer();
+			const picture = await new Blob([
+				new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+				chunk("IHDR", head),
+				chunk("IDAT", new Uint8Array(packed)),
+				chunk("IEND", new Uint8Array()),
+			]).arrayBuffer();
+			const exact = await engine.optimize(picture.slice(0), "a", { ...recipe, method: "lossless" });
+			const smart = await engine.optimize(picture.slice(0), "a", { ...recipe, minSavingPercent: 0 });
+			return [
+				exact.status === "unchanged" && exact.reason,
+				smart.status === "optimized" && smart.technique.includes("every pixel"),
+			];
+		}, recipe);
+		expect(result).toEqual(["unsupported-for-method", false]);
 	});
 });

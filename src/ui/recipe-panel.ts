@@ -99,6 +99,14 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 		}
 	}
 
+	if (recipe.method === "convert") {
+		new Setting(parent)
+			.setName("Convert drawings too")
+			.setDesc(
+				"SVG drawings stay sharp at any size. As pictures they blur when you zoom in, and often get bigger.",
+			)
+			.addToggle((toggle) => toggle.setValue(recipe.drawings).onChange((drawings) => change({ drawings })));
+	}
 	new Setting(parent)
 		.setName("Longest side")
 		.setDesc("Scales bigger pictures down. Leaves smaller ones alone.")

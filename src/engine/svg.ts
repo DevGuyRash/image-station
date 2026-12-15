@@ -1,9 +1,18 @@
 import type { PictureInfo, Recipe, OptimizeOutcome } from "../contracts";
 import { rasterSVG } from "./codecs";
 import { ascii, requireValid } from "./binary";
-import { header } from "./container";
+import { hasDetails, header } from "./container";
 import { dimensions, type Bytes } from "./protocol";
 import { similarity, transparent } from "./quality";
+
+function* embeddedPictures(text: string) {
+	for (const match of text.matchAll(/data:image\/(?:gif|png|jpe?g|webp|avif);base64,([\w+/=\s]+)/gi))
+		yield header(unbase64(match[1]!));
+}
+export function svgHasDetails(text: string): boolean {
+	if (/<(?:\w+:)?metadata\b|<x:xmpmeta\b/i.test(text)) return true;
+	return [...embeddedPictures(text)].some(hasDetails);
+}
 
 export async function openSVG(bytes: Bytes, mobile: boolean) {
 	const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -28,9 +37,7 @@ export async function openSVG(bytes: Bytes, mobile: boolean) {
 	let animated = /<(?:animate\w*|set|discard)\b|@(?:-webkit-)?keyframes\b|\banimation(?:-name)?\s*:/i.test(text);
 	// Bound raster children before the document renderer allocates them.
 	let total = 0;
-	for (const match of text.matchAll(/data:image\/(?:gif|png|jpe?g|webp|avif);base64,([\w+/=\s]+)/gi)) {
-		const b = unbase64(match[1]!);
-		const embedded = header(b);
+	for (const embedded of embeddedPictures(text)) {
 		dimensions(embedded.width, embedded.height, mobile);
 		animated ||= embedded.animated;
 		total += embedded.width * embedded.height;
@@ -44,7 +51,7 @@ export async function openSVG(bytes: Bytes, mobile: boolean) {
 		height,
 		animated,
 		transparent: animated ? null : transparent(pixels),
-		hasMetadata: /<(?:metadata|x:xmpmeta)\b/i.test(text),
+		hasMetadata: svgHasDetails(text),
 	};
 	return { text, pixels, info };
 }
@@ -71,9 +78,16 @@ export async function shrinkSVG(
 	const { text, pixels } = svg;
 	// Only collapse XML separators outside quotes. Text content, including
 	// significant whitespace inside tspans and style blocks, stays byte-for-byte.
+	const details = /<((?:\w+:)?metadata)\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1\s*>)/;
 	const gentle = text.replace(
-		/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>/g,
+		new RegExp(
+			/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/.source +
+				(recipe.keepMetadata ? "" : "|" + details.source) +
+				/|<[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>/.source,
+			"g",
+		),
 		(tag) => {
+			if (!recipe.keepMetadata && /^<(?:\w+:)?metadata\b/.test(tag)) return "";
 			if (tag.startsWith("<!--")) return /copyright|licen[cs]e|@preserve|^<!--!/i.test(tag) ? tag : "";
 			if (tag.startsWith("<!")) return tag;
 			return tag.replace(/"[^"]*"|'[^']*'|\s+|=/g, (part, offset: number) => {

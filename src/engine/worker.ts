@@ -1,7 +1,7 @@
 import { cameraDetails } from "./tiff";
-import { openSVG, shrinkSVG } from "./svg";
+import { openSVG, shrinkSVG, svgHasDetails } from "./svg";
 import { decode, encode, rendered, scale, matte } from "./codecs";
-import { header, metadata, unpackXMP, type Header } from "./container";
+import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } from "./container";
 import { similarity, indexed, transparent, hasFlatAreas } from "./quality";
 import { animation } from "./animation";
 import { dimensions, type Bytes, type Task, type Result } from "./protocol";
@@ -14,7 +14,7 @@ function info(pixels: ImageData, h: Header): PictureInfo {
 		height: pixels.height,
 		animated: h.animated,
 		transparent: h.animated ? null : transparent(pixels),
-		hasMetadata: !!(h.exif || h.xmp || h.camera),
+		hasMetadata: hasDetails(h),
 	};
 }
 function changed(
@@ -46,7 +46,21 @@ const profiles = {
 	balanced: { webp: 84, jpeg: 88, avif: 68, min: 0.955 },
 	smallest: { webp: 58, jpeg: 68, avif: 45, min: 0.89 },
 };
+/** Camera details go even when nothing else about the picture can be improved. */
 async function optimize(
+	bytes: Bytes,
+	h: Header,
+	source: ImageData,
+	before: PictureInfo,
+	r: Recipe,
+	mobile: boolean,
+): Promise<OptimizeOutcome> {
+	const result = await shrink(bytes, h, source, before, r, mobile);
+	if (result.status === "optimized" || r.keepMetadata || !before.hasMetadata) return result;
+	const bare = withoutDetails(bytes, h);
+	return bare ? changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed") : result;
+}
+async function shrink(
 	bytes: Bytes,
 	h: Header,
 	source: ImageData,
@@ -66,6 +80,7 @@ async function optimize(
 	}
 	if (r.method === "same-type" && !["webp", "png", "jpeg", "avif"].includes(h.kind))
 		return unchanged(before, "unsupported-for-method");
+	if (r.method === "lossless" && h.deep) return unchanged(before, "unsupported-for-method");
 	if (r.keepMetadata) await unpackXMP(h);
 	if (r.keepMetadata && h.kind === "tiff" && h.camera) h.exif = cameraDetails(bytes);
 	const pixels = await scale(source, r.maxEdge);
@@ -92,7 +107,9 @@ async function optimize(
 			score,
 			labels[kind] +
 				(palette ? " with a palette" : "") +
-				(score === 1 && pixels === source && pixels === input ? ", every pixel kept" : ""),
+				(score === 1 && pixels === source && pixels === input && !h.deep && !h.profile
+					? ", every pixel kept"
+					: ""),
 		);
 	}
 	if (r.method === "convert") await consider(r.format, r.quality);
@@ -145,6 +162,7 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 	const r = task.recipe;
 	if (svg) {
 		if (before.animated) return unchanged(before, "animation");
+		if (r.method === "convert" && !r.drawings) return unchanged(before, "drawing");
 		if (r.method === "convert") return optimize(bytes, h, pixels, before, { ...r, maxEdge: null }, mobile);
 		const result = await shrinkSVG(
 			svg,
@@ -156,11 +174,14 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 				return optimize(b, embedded, image, info(image, embedded), recipe, mobile);
 			},
 		);
-		if (!result || !saves(bytes.length, result.bytes.length, r)) return unchanged(before, "already-small");
+		const hasMetadata = !!result && svgHasDetails(new TextDecoder().decode(result.bytes));
+		const cleaned = before.hasMetadata && !hasMetadata && !r.keepMetadata;
+		if (!result || (!cleaned && !saves(bytes.length, result.bytes.length, r)))
+			return unchanged(before, "already-small");
 		return changed(
 			result.bytes,
 			before,
-			{ ...before, transparent: transparent(result.pixels) },
+			{ ...before, hasMetadata, transparent: transparent(result.pixels) },
 			result.score,
 			"SVG",
 		);

@@ -22,6 +22,7 @@ export function readItems(bytes: Bytes, h: Header, start: number, end: number) {
 				(string(bytes, data, 4) !== "nclx" || [9, 11, 12].includes(v.getUint16(data + 4)))
 			)
 				h.profile = true;
+			if (parent === "ipco" && id === "pixi" && bytes[data + 5]! > 8) h.deep = true;
 			if (parent === "ipco" && id === "ispe") {
 				h.width = Math.max(h.width, u32(data + 4));
 				h.height = Math.max(h.height, u32(data + 8));

@@ -12,6 +12,8 @@ export interface Header {
 	transformed?: boolean;
 	profile?: boolean;
 	camera?: boolean;
+	/** More than 8 bits per channel, which decoding rounds. */
+	deep?: boolean;
 	exif?: Bytes;
 	xmp?: Bytes;
 	compressedXMP?: boolean;
@@ -81,6 +83,7 @@ export function header(b: Bytes): Header {
 	if (s(1, 3) === "PNG") {
 		h.width = v.getUint32(16);
 		h.height = v.getUint32(20);
+		h.deep = b[24] === 16;
 		let i = 8;
 		for (; i + 12 <= b.length;) {
 			const n = v.getUint32(i),
@@ -89,6 +92,7 @@ export function header(b: Bytes): Header {
 			requireValid(i + 12 + n <= b.length);
 			if (id === "iCCP" || id === "cICP") h.profile = true;
 			if (id === "acTL") h.animated = true;
+			if (/^[zi]?.EXt$/i.test(id) && string(data, 0, 16) === "Raw profile type") h.camera = true;
 			if (id === "eXIf") h.exif = data;
 			if (id === "iTXt" && string(data, 0, xmpKey.length) === xmpKey) {
 				let start = xmpKey.length + 2;
@@ -117,6 +121,8 @@ export function header(b: Bytes): Header {
 				h.width = v.getUint16(i + 5);
 			}
 			if (marker === 226 && s(i + 2, 12) === "ICC_PROFILE\0") h.profile = true;
+			// Photoshop resources, where 8BIM 0x0404 holds the caption, city and photographer.
+			if (marker === 237 && s(i + 2, length - 2).includes("8BIM\x04\x04")) h.camera = true;
 			if (marker === 225) {
 				if (s(i + 2, 6) === "Exif\0\0") h.exif = b.subarray(i + 8, i + length);
 				if (s(i + 2, jpegKey.length) === jpegKey) h.xmp = b.subarray(i + 2 + jpegKey.length, i + length);
@@ -182,6 +188,70 @@ export function header(b: Bytes): Header {
 	} else if (/<svg[\s>]/i.test(new TextDecoder().decode(b.subarray(0, 65536)))) h.kind = "svg";
 	else throw new Error("This file is not a recognized picture. Try a different file.");
 	return h;
+}
+
+/** Whether anything says where, when or with what the picture was taken. Only knowing which way is up does not. */
+export function hasDetails(h: Header): boolean {
+	if (h.xmp || h.camera) return true;
+	if (!h.exif || h.exif.length < 10) return !!h.exif;
+	const v = new DataView(h.exif.buffer, h.exif.byteOffset, h.exif.length),
+		le = h.exif[0] === 73,
+		start = v.getUint32(4, le);
+	if (start + 4 > h.exif.length) return true;
+	return !(v.getUint16(start, le) === 1 && v.getUint16(start + 2, le) === 274);
+}
+
+/** The same picture without camera details, pixels untouched. Null for types whose layout makes that unsafe. */
+export function withoutDetails(b: Bytes, h: Header): Bytes | null {
+	const v = new DataView(b.buffer, b.byteOffset, b.length);
+	const turned = h.exif ? orientation(h.exif) : 1;
+	const upright =
+		turned === 1
+			? null
+			: new Uint8Array([73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, turned, 0, 0, 0, 0, 0, 0, 0]);
+	const parts: Bytes[] = [];
+	if (h.kind === "png") {
+		for (let i = 8; i + 12 <= b.length;) {
+			const id = string(b, i + 4, 4),
+				end = i + 12 + v.getUint32(i);
+			if (!["eXIf", "tEXt", "zTXt", "iTXt", "tIME"].includes(id)) parts.push(b.subarray(i, end));
+			if (id === "IHDR" && upright) parts.push(png("eXIf", upright));
+			if (id === "IEND") break;
+			i = end;
+		}
+		return join(b.subarray(0, 8), ...parts);
+	}
+	if (h.kind === "jpeg") {
+		if (upright) parts.push(new Uint8Array([255, 225, 0, upright.length + 8]), ascii("Exif\0\0"), upright);
+		for (let i = 2; ;) {
+			requireValid(b[i] === 255);
+			while (b[i] === 255) i++;
+			const marker = b[i++]!;
+			// What follows the end can be a whole second picture or video with details of its own.
+			if (marker === 217) return join(b.subarray(0, 2), ...parts, new Uint8Array([255, 217]));
+			requireValid(i + 2 <= b.length);
+			let end = i + v.getUint16(i);
+			const isData = (at: number) => b[at] !== 255 || b[at + 1] === 0 || (b[at + 1]! >= 208 && b[at + 1]! <= 215);
+			if (marker === 218) while (end < b.length && isData(end)) end++;
+			const secondary = marker === 226 && string(b, i + 2, 4) === "MPF\0";
+			if (![225, 237, 254].includes(marker) && !secondary)
+				parts.push(new Uint8Array([255, marker]), b.subarray(i, end));
+			i = end;
+		}
+	}
+	if (h.kind === "webp") {
+		for (let i = 12; i + 8 <= b.length;) {
+			const id = string(b, i, 4),
+				end = i + 8 + v.getUint32(i + 4, true) + (v.getUint32(i + 4, true) % 2);
+			const chunk = b.slice(i, end);
+			if (id === "VP8X") chunk[8] = (chunk[8]! & ~12) | (upright ? 8 : 0);
+			if (id !== "EXIF" && id !== "XMP ") parts.push(chunk);
+			i = end;
+		}
+		if (upright) parts.push(riff("EXIF", upright));
+		return webp(join(...parts));
+	}
+	return null;
 }
 
 export async function unpackXMP(h: Header) {

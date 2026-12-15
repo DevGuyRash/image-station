@@ -12,7 +12,8 @@ import { createThumb, pictureUrl } from "./thumb";
 const UNCHANGED: Record<UnchangedReason, string> = {
 	"already-small": "Already as small as it gets with these choices.",
 	animation: "This one moves. Only Smart can shrink animations, and it left this one alone.",
-	"unsupported-for-method": "This file type cannot be shrunk this way. Try Smart or Convert.",
+	drawing: 'Drawings (SVG) are left as they are. Turn on "Convert drawings too" to change them.',
+	"unsupported-for-method": "This picture cannot be shrunk this way. Try Smart or Convert.",
 };
 
 interface Row {
