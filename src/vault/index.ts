@@ -14,6 +14,7 @@ import type {
 	RunAction,
 } from "../contracts";
 import { unsupportedLink, type Change } from "./changes";
+import { whyUnchanged } from "../words";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
 import { folder, join, decode, picture } from "./links";
@@ -204,15 +205,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				if (covered(history.previous(from, digest), recipe))
 					return unchanged("Already optimized. These settings would not compress it further.");
 				const result = await engine.optimize(data, file.name, recipe, { signal });
-				if (result.status === "unchanged")
-					return unchanged(
-						{
-							"already-small": "Already small enough.",
-							animation: "Kept the animation.",
-							drawing: 'Drawings are left as they are unless you turn on "Convert drawings too".',
-							"unsupported-for-method": "Try another method for this picture.",
-						}[result.reason],
-					);
+				if (result.status === "unchanged") return unchanged(whyUnchanged(result, recipe));
 				const bytes = stored(result.bytes),
 					{ extension, technique } = result;
 				item.sizeAfter = bytes.size;
@@ -241,14 +234,17 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		where: { folder: string | null; sourcePath: string },
 		index: number,
 	): Promise<Build> {
+		// A copy, because the file may be gone from the computer by the time it is saved.
+		const data = await input.bytes.arrayBuffer(),
+			original = new Blob([data]);
 		let name = input.name.split(/[\\/]/).pop()!,
-			bytes = new Blob([input.bytes]),
+			bytes = original,
 			technique = "Saved as it was";
 		if (!picture.test(name)) throw new Error("Choose a picture with a supported file name.");
 		let applied: Recipe | undefined;
 		if (recipe)
 			try {
-				const result = await engine.optimize(input.bytes.slice(0), name, recipe, { signal });
+				const result = await engine.optimize(data, name, recipe, { signal });
 				if (result.status === "optimized") {
 					bytes = stored(result.bytes);
 					name = replaceExtension(name, result.extension);
@@ -263,7 +259,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		const size = /\{(width|height)\}/.test(pattern)
 			? await engine.inspect(await bytes.arrayBuffer(), name, { signal }).catch(() => undefined)
 			: undefined;
-		item.sizeBefore = input.bytes.byteLength;
+		item.sizeBefore = original.size;
 		item.sizeAfter = bytes.size;
 		item.detail = technique;
 		return async (reserved) => {
@@ -276,7 +272,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 					: join(dir.replace(/^\/+|\/+$/g, ""), clean);
 			const note = sourcePath.split("/").pop()!.replace(/\.md$/i, "");
 			const to = reserved.reserve(namePattern(pattern, path, note, index, date, size));
-			const original = replaceExtension(to, input.name.split(".").pop()!);
+			const before = replaceExtension(to, input.name.split(".").pop()!);
 			return {
 				from: null,
 				to,
@@ -284,8 +280,8 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				technique,
 				recipe: applied,
 				incoming: applied && {
-					path: original === to ? to : reserved.reserve(original),
-					bytes: input.bytes,
+					path: before === to ? to : reserved.reserve(before),
+					bytes: original,
 				},
 			};
 		};
@@ -309,7 +305,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		if (bytes.byteLength > 25 * 1024 * 1024) throw new Error("This picture is larger than 25 MB.");
 		const name = decode(parsed.pathname.split("/").pop()!) || "Picture";
 		const { kind } = await engine.inspect(bytes.slice(0), name, { signal });
-		return { name: replaceExtension(name, kind), bytes };
+		return { name: replaceExtension(name, kind), bytes: new Blob([bytes]) };
 	}
 	const actions: PictureActions = {
 		optimize,
@@ -399,7 +395,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 			const items: JobItem[] = pictures.map(({ name, bytes }) => ({
 				path: name,
 				status: "waiting",
-				sizeBefore: bytes.byteLength,
+				sizeBefore: bytes.size,
 			}));
 			return start("add", items, (i, signal) =>
 				prepareNew(pictures[i]!, recipe, items[i]!, signal, where, i + 1),

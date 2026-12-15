@@ -532,7 +532,7 @@ export class Ledger implements History {
 			for (const [i, c] of changes.entries()) {
 				const bytes = await c.bytes?.arrayBuffer();
 				const source = c.from ? await this.read(c.from, c.before) : null;
-				const data = source?.bytes ?? c.incoming?.bytes ?? bytes!;
+				const data = source?.bytes ?? (await c.incoming?.bytes.arrayBuffer()) ?? bytes!;
 				const dates = source?.file.stat;
 				const item: Entry = {
 					id: String(i),
@@ -613,7 +613,8 @@ export class Ledger implements History {
 		const path = item.originalPath;
 		const { file } = await this.read(path, item.before);
 		if (this.stopped) throw new Error("Image Station has stopped.");
-		if (run.keptUntil === run.startedAt) {
+		// A rename or a merged duplicate leaves the same picture behind, so there is nothing to keep.
+		if (run.keptUntil === run.startedAt && item.before !== item.after) {
 			await this.trash(file, item.before!);
 		} else {
 			const temp = staged(run, item);

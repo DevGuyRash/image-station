@@ -179,7 +179,7 @@ describe("vault safeguards", () => {
 			const v = app.vault;
 			settings.addNamePattern = "{note}-{nn}";
 			const { items } = await actions.add(
-				[{ name: "data.png", bytes: new Uint8Array([1, 9]).buffer }],
+				[{ name: "data.png", bytes: new Blob([new Uint8Array([1, 9])]) }],
 				settings.recipe,
 				{ folder: null, sourcePath: "Start.md" },
 			).done;
@@ -482,7 +482,7 @@ describe("vault imports and indexing", () => {
 			}
 			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
 			const { items } = await actions.add(
-				[{ name: "paste.png", bytes }],
+				[{ name: "paste.png", bytes: new Blob([bytes]) }],
 				{ ...settings.recipe, method: "convert", format: "webp" },
 				{ folder: "/", sourcePath: "Start.md" },
 			).done;
@@ -574,7 +574,7 @@ describe("vault imports and indexing", () => {
 			};
 			try {
 				const long = actions.optimize([slow], settings.recipe);
-				const same = [1, 2].map((n) => ({ name: "pasted.png", bytes: new Uint8Array([n]).buffer }));
+				const same = [1, 2].map((n) => ({ name: "pasted.png", bytes: new Blob([new Uint8Array([n])]) }));
 				const { items } = await actions.add(same, settings.recipe, { folder: "", sourcePath: "" }).done;
 				const run = (await history.runs())[0];
 				const early = !long.progress.finished;
@@ -588,12 +588,40 @@ describe("vault imports and indexing", () => {
 		});
 		expect(result).toEqual({ early: true, action: "add", size: 2, saved: ["pasted.png", "pasted 1.png"] });
 	});
+	it("leaves nothing in the trash after a rename, and puts a replaced picture there, when originals are not kept", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { actions, history, settings } = (app as Host).plugins.plugins["image-station"];
+			const vault = app.vault as typeof app.vault & { setConfig(key: string, value: string): void };
+			const { originals } = settings;
+			vault.setConfig("trashOption", "local");
+			settings.originals = { keep: "never" };
+			try {
+				const before = await history.storedBytes();
+				const opened = new Uint8Array([7, 7, 7]).buffer;
+				const file = await vault.createBinary("first name.png", opened);
+				await actions.rename([{ file, newPath: "second name.png" }]);
+				const renamed = vault.getFileByPath("second name.png")!;
+				const { adapter } = vault;
+				const afterRename = await adapter.exists(".trash/first name.png");
+				await actions.saveEdit(renamed, new Uint8Array([8]).buffer, "png", false, opened);
+				const trashed = await adapter.readBinary(".trash/second name.png");
+				return {
+					afterRename,
+					trashed: [...new Uint8Array(trashed)],
+					stored: (await history.storedBytes()) - before,
+				};
+			} finally {
+				settings.originals = originals;
+			}
+		});
+		expect(result).toEqual({ afterRename: false, trashed: [7, 7, 7], stored: 0 });
+	});
 	it("puts a picture in the trash when its adding is undone, since there may be no other copy", async () => {
 		const result = await browser.executeObsidian(async ({ app }) => {
 			const { actions, history } = (app as Host).plugins.plugins["image-station"];
 			const vault = app.vault as typeof app.vault & { setConfig(key: string, value: string): void };
 			vault.setConfig("trashOption", "local");
-			const pasted = [{ name: "only copy.png", bytes: new Uint8Array([6, 6]).buffer }];
+			const pasted = [{ name: "only copy.png", bytes: new Blob([new Uint8Array([6, 6])]) }];
 			const { runId } = await actions.add(pasted, null, { folder: "", sourcePath: "" }).done;
 			const undo = await history.restore(runId!);
 			const bytes = await vault.adapter.readBinary(".trash/only copy.png");

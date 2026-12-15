@@ -55,7 +55,7 @@ export class IncomingPictures {
 		const embeds: string[] = [];
 		const problems: string[] = [];
 		const { vault, fileManager } = plugin.app;
-		const pictures = (await picturesFrom(files)).map(named);
+		const pictures = picturesFrom(files).map(named);
 		const { items } = await plugin.actions.add(pictures, plugin.settings.recipe, { folder: null, sourcePath }).done;
 		for (const [index, { name, bytes }] of pictures.entries()) {
 			const item = items[index];
@@ -64,7 +64,7 @@ export class IncomingPictures {
 				// What was pasted may exist nowhere else, so save it the way Obsidian would.
 				file ??= await vault.createBinary(
 					await fileManager.getAvailablePathForAttachment(name, sourcePath),
-					bytes,
+					await bytes.arrayBuffer(),
 				);
 				embeds.push(embed(plugin, file, sourcePath));
 			} catch (error) {

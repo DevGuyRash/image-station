@@ -235,7 +235,8 @@ export interface History {
 
 export interface IncomingPicture {
 	name: string;
-	bytes: ArrayBuffer;
+	/** Read only when its turn comes, so a large folder of photos never has to fit in memory. */
+	bytes: Blob;
 }
 
 export interface RenamePlanItem {

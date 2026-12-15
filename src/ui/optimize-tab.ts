@@ -1,5 +1,5 @@
 import { Component, debounce, Notice, setIcon, type TFile } from "obsidian";
-import type { JobItem, OptimizeOutcome, Recipe, UnchangedReason } from "../contracts";
+import type { JobItem, OptimizeOutcome, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { sameRecipe } from "../settings";
 import { chooseFolder } from "./dialogs";
@@ -7,14 +7,8 @@ import { picturesFrom } from "./drops";
 import { countNotes, countPictures, describeChange, errorText, formatBytes } from "./format";
 import { renderRecipe } from "./recipe-panel";
 import { CompareStage } from "./stage";
+import { whyUnchanged } from "../words";
 import { createThumb, pictureUrl } from "./thumb";
-
-const UNCHANGED: Record<UnchangedReason, string> = {
-	"already-small": "Already as small as it gets with these choices.",
-	animation: "This one moves. Only Smart can shrink animations, and it left this one alone.",
-	drawing: 'Drawings (SVG) are left as they are. Turn on "Convert drawings too" to change them.',
-	"unsupported-for-method": "This picture cannot be shrunk this way. Try Smart or Convert.",
-};
 
 interface Row {
 	element: HTMLElement;
@@ -110,7 +104,7 @@ export class OptimizeTab extends Component {
 		});
 		add("From this device", () => input.click());
 		input.addEventListener("change", () => {
-			void picturesFrom(input.files).then((pictures) => station.addArrivals(pictures));
+			station.addArrivals(picturesFrom(input.files));
 			input.value = "";
 		});
 	}
@@ -140,7 +134,7 @@ export class OptimizeTab extends Component {
 			...station.arrivals.map(({ id, name, bytes, url }) => ({
 				key: id,
 				name,
-				size: bytes.byteLength,
+				size: bytes.size,
 				url,
 				file: null,
 			})),
@@ -254,7 +248,7 @@ export class OptimizeTab extends Component {
 			if (!station.count) return;
 			const total =
 				station.files.reduce((sum, file) => sum + file.stat.size, 0) +
-				station.arrivals.reduce((sum, { bytes }) => sum + bytes.byteLength, 0);
+				station.arrivals.reduce((sum, { bytes }) => sum + bytes.size, 0);
 			this.summary.createSpan({ text: `${countPictures(station.count)}, ${formatBytes(total)}` });
 			this.linkButton(this.summary, "Clear the list", () => station.clear());
 			return;
@@ -403,7 +397,7 @@ export class OptimizeTab extends Component {
 			return url;
 		};
 		try {
-			const bytes = file ? await app.vault.readBinary(file) : arrival?.bytes;
+			const bytes = file ? await app.vault.readBinary(file) : await arrival?.bytes.arrayBuffer();
 			if (!bytes || trial.signal.aborted) return;
 			const size = bytes.byteLength;
 			const source = file
@@ -418,7 +412,7 @@ export class OptimizeTab extends Component {
 			if (trial.signal.aborted) return;
 			this.stage.setMessage("");
 			if (outcome.status === "unchanged") {
-				this.verdict.setText(UNCHANGED[outcome.reason]);
+				this.verdict.setText(whyUnchanged(outcome, station.recipe));
 				return;
 			}
 			const after = local(outcome.bytes, mimeType(outcome));

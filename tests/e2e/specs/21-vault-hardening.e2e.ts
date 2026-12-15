@@ -79,7 +79,7 @@ describe("picture safeguards", () => {
 					() => true,
 				);
 				const size = (await v.readBinary(file)).byteLength;
-				await actions.rename([{ file, newPath: "fresh2.png" }]);
+				await actions.saveEdit(file, new ArrayBuffer(3), "png", false, new ArrayBuffer(9));
 				return {
 					refused,
 					size,
@@ -130,7 +130,7 @@ describe("picture safeguards", () => {
 			canvas.getContext("2d")!.fillRect(0, 0, 8, 9);
 			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
 			const job = await actions.add(
-				[{ name: "busy.png", bytes }],
+				[{ name: "busy.png", bytes: new Blob([bytes]) }],
 				{ ...settings.recipe, method: "convert", format: "webp" },
 				{ folder: "", sourcePath: "" },
 			).done;
@@ -194,10 +194,14 @@ describe("picture safeguards", () => {
 					const { actions } = (app as Host).plugins.plugins["image-station"];
 					const file = await app.vault.create("waiting.md", "![](" + url + ")");
 					const job = actions.saveWebPictures([{ file, url }], null);
-					const paste = await actions.add([{ name: "while.png", bytes: new ArrayBuffer(4) }], null, {
-						folder: "",
-						sourcePath: "",
-					}).done;
+					const paste = await actions.add(
+						[{ name: "while.png", bytes: new Blob([new ArrayBuffer(4)]) }],
+						null,
+						{
+							folder: "",
+							sourcePath: "",
+						},
+					).done;
 					const early = !job.progress.finished;
 					const timer = window.setTimeout(() => job.cancel(), 20000);
 					try {

@@ -7,9 +7,10 @@ function looksLikePicture(file: File): boolean {
 	return file.type.startsWith("image/") || PICTURE_NAME.test(file.name);
 }
 
-export async function picturesFrom(files: FileList | File[] | null): Promise<IncomingPicture[]> {
-	const pictures = Array.from(files ?? []).filter(looksLikePicture);
-	return Promise.all(pictures.map(async (file) => ({ name: file.name, bytes: await file.arrayBuffer() })));
+export function picturesFrom(files: FileList | File[] | null): IncomingPicture[] {
+	return Array.from(files ?? [])
+		.filter(looksLikePicture)
+		.map((file) => ({ name: file.name, bytes: file }));
 }
 
 /** Folders dropped from a computer only expose their contents through entries, a batch at a time. */
@@ -70,7 +71,7 @@ export async function readDrop(app: App, library: Library, event: DragEvent): Pr
 	const entries = Array.from(transfer?.items ?? []).flatMap((item) => item.webkitGetAsEntry() ?? []);
 	const plain = Array.from(transfer?.files ?? []);
 	const files = entries.length ? (await Promise.all(entries.map(filesInEntry))).flat() : plain;
-	return { files: [], arrivals: await picturesFrom(files) };
+	return { files: [], arrivals: picturesFrom(files) };
 }
 
 function obsidianUrlPath(text: string): string | null {

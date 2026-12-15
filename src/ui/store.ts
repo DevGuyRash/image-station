@@ -45,7 +45,7 @@ export class StationStore extends Events {
 	addArrivals(pictures: IncomingPicture[]): void {
 		if (this.finished) this.clear();
 		for (const picture of pictures) {
-			const url = URL.createObjectURL(new Blob([picture.bytes]));
+			const url = URL.createObjectURL(picture.bytes);
 			this.arrivals.push({ ...picture, id: `arrival-${this.nextArrival++}`, url });
 		}
 		this.trigger("queue");
