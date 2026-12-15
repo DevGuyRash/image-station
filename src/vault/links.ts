@@ -31,21 +31,21 @@ export function links(text: string, canvas = false): Link[] {
 		found.push({ from, to: from + raw.length, raw, target: web ? raw : target, kind, web });
 	}
 	if (canvas) {
-		for (const m of text.matchAll(/"(file|text|url)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
+		for (const m of text.matchAll(/"(file|text)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
 			const raw = m[2]!,
 				offset = m.index + m[0].length - raw.length - 1;
-			if (m[1] !== "text") {
-				add(offset, raw, "canvas");
-				continue;
+			// Other tools escape more than Obsidian does, so remember where each decoded character came from.
+			const at: number[] = [];
+			let value = "";
+			for (const { 0: token, index } of raw.matchAll(/\\u[\da-f]{4}|\\.|[^\\]/gi)) {
+				at.push(offset + index);
+				value += token.length > 1 ? String(JSON.parse('"' + token + '"')) : token;
 			}
-			const value: unknown = JSON.parse('"' + raw + '"');
-			if (typeof value !== "string") throw new Error("Unreadable canvas text.");
-			for (const link of links(value)) {
-				const from = offset + JSON.stringify(value.slice(0, link.from)).length - 2;
-				if (text.slice(from, from + link.raw.length) !== link.raw)
-					throw new Error("Cannot safely read a link in this canvas.");
-				found.push({ ...link, from, to: from + link.raw.length });
-			}
+			at.push(offset + raw.length);
+			if (m[1] === "text")
+				for (const link of links(value)) found.push({ ...link, from: at[link.from]!, to: at[link.to]! });
+			else if (picture.test(value))
+				found.push({ from: at[0]!, to: at.at(-1)!, raw: value, target: value, kind: "canvas", web: false });
 		}
 		return found;
 	}

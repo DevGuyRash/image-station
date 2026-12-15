@@ -144,12 +144,13 @@ export interface Library {
 export type JobItemStatus = "waiting" | "working" | "ready" | "done" | "unchanged" | "failed" | "cancelled";
 
 export interface JobItem {
+	/** Where the picture is. For one that is not in the vault yet, the name or web address it was given. */
 	path: string;
 	status: JobItemStatus;
 	sizeBefore: number;
 	/** Set once ready. */
 	sizeAfter?: number;
-	/** Set once ready; differs from `path` when the type changed. */
+	/** Set once done; differs from `path` when the type changed. */
 	newPath?: string;
 	/** Plain sentence for `unchanged` and `failed`, or the winning technique for `ready` and `done`. */
 	detail?: string;
@@ -235,12 +236,8 @@ export interface RenamePlanItem {
 /** Every operation that changes the vault. Each one records a run that History can put back. */
 export interface PictureActions {
 	optimize(files: TFile[], recipe: Recipe): Job;
-	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. */
-	add(
-		pictures: IncomingPicture[],
-		recipe: Recipe | null,
-		where: { folder: string | null; sourcePath: string },
-	): Promise<{ files: TFile[]; failed: { name: string; reason: string }[] }>;
+	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. Items keep the order given. */
+	add(pictures: IncomingPicture[], recipe: Recipe | null, where: { folder: string | null; sourcePath: string }): Job;
 	/** Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. */
 	saveEdit(file: TFile, bytes: ArrayBuffer, extension: string, asCopy: boolean): Promise<TFile>;
 	/** Expands a naming pattern; see docs/naming.md for the tokens. Resolves clashes inside the plan. */
@@ -250,10 +247,7 @@ export interface PictureActions {
 	mergeDuplicates(keep: TFile, others: TFile[]): Promise<Run>;
 	remove(files: TFile[]): Promise<Run>;
 	/** Downloads pictures linked from the web and points the notes at the local copies. */
-	saveWebPictures(
-		pictures: WebPicture[],
-		recipe: Recipe | null,
-	): Promise<{ run: Run | null; failed: { url: string; reason: string }[] }>;
+	saveWebPictures(pictures: WebPicture[], recipe: Recipe | null): Job;
 }
 
 // ---------------------------------------------------------------- display

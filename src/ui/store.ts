@@ -1,7 +1,6 @@
 import { Events, type TFile } from "obsidian";
-import type { IncomingPicture, Job, JobProgress, Recipe } from "../contracts";
+import type { IncomingPicture, Job, JobItem, Recipe } from "../contracts";
 import type ImageStation from "../main";
-import { errorText } from "./format";
 
 export interface Arrival extends IncomingPicture {
 	id: string;
@@ -13,10 +12,14 @@ export class StationStore extends Events {
 	files: TFile[] = [];
 	arrivals: Arrival[] = [];
 	recipe: Recipe;
-	job: Job | null = null;
-	progress: JobProgress | null = null;
-	/** Set while pictures from outside the vault are being saved into it. */
-	saving = false;
+	/** What happened to everything on the list. An arrival's item carries its id as the path. */
+	items: JobItem[] | null = null;
+	/** The runs to put back, oldest first. */
+	runIds: string[] = [];
+	notesUpdated = 0;
+	busy = false;
+	private job: Job | null = null;
+	private stopped = false;
 	private nextArrival = 1;
 
 	constructor(private readonly plugin: ImageStation) {
@@ -24,8 +27,8 @@ export class StationStore extends Events {
 		this.recipe = { ...plugin.settings.recipe };
 	}
 
-	get busy(): boolean {
-		return this.saving || (this.job !== null && !this.progress?.finished);
+	get finished(): boolean {
+		return this.items !== null && !this.busy;
 	}
 
 	get count(): number {
@@ -33,14 +36,14 @@ export class StationStore extends Events {
 	}
 
 	addFiles(files: TFile[]): void {
-		if (this.progress?.finished) this.clear();
+		if (this.finished) this.clear();
 		const known = new Set(this.files.map((file) => file.path));
 		this.files = [...this.files, ...files.filter((file) => !known.has(file.path))];
 		this.trigger("queue");
 	}
 
 	addArrivals(pictures: IncomingPicture[]): void {
-		if (this.progress?.finished) this.clear();
+		if (this.finished) this.clear();
 		for (const picture of pictures) {
 			const url = URL.createObjectURL(new Blob([picture.bytes]));
 			this.arrivals.push({ ...picture, id: `arrival-${this.nextArrival++}`, url });
@@ -63,8 +66,9 @@ export class StationStore extends Events {
 		for (const arrival of this.arrivals) URL.revokeObjectURL(arrival.url);
 		this.files = [];
 		this.arrivals = [];
-		this.job = null;
-		this.progress = null;
+		this.items = null;
+		this.runIds = [];
+		this.notesUpdated = 0;
 		this.trigger("queue");
 	}
 
@@ -74,51 +78,50 @@ export class StationStore extends Events {
 	}
 
 	/** Saves anything dropped from outside, then optimizes the vault pictures. */
-	async start(): Promise<{ problems: string[] }> {
-		const problems: string[] = [];
-		if (this.busy || this.count === 0) return { problems };
+	async start(): Promise<void> {
+		if (this.busy || this.count === 0) return;
+		const { files, arrivals, plugin } = this;
 		const recipe = { ...this.recipe };
-		if (this.arrivals.length) {
-			this.saving = true;
-			this.trigger("queue");
-			try {
-				const sourcePath = this.plugin.app.workspace.getActiveFile()?.path ?? "";
-				const arrivals = this.arrivals;
-				const result = await this.plugin.actions.add(arrivals, recipe, { folder: null, sourcePath });
-				for (const { name, reason } of result.failed) problems.push(`${name}: ${reason}`);
-				const failed = new Set(result.failed.map(({ name }) => name));
-				for (const arrival of arrivals) if (!failed.has(arrival.name)) URL.revokeObjectURL(arrival.url);
-				this.arrivals = arrivals.filter(({ name }) => failed.has(name));
-				this.trigger("saved", result.files);
-			} catch (error) {
-				problems.push(errorText(error));
-			} finally {
-				this.saving = false;
-				this.trigger("queue");
-			}
-		}
-		if (this.files.length) {
-			const job = this.plugin.actions.optimize(this.files, recipe);
+		this.busy = true;
+		this.stopped = false;
+		const settled: JobItem[] = [];
+		const rest: JobItem[] = files.map(({ path, stat }) => ({ path, status: "waiting", sizeBefore: stat.size }));
+		const follow = async (job: Job, rename: (item: JobItem, index: number) => JobItem, rest: JobItem[]) => {
 			this.job = job;
-			this.progress = job.progress;
-			const stop = job.onChange((progress) => {
-				this.progress = progress;
+			const show = () => {
+				this.items = [...settled, ...job.progress.items.map(rename), ...rest];
 				this.trigger("progress");
-			});
-			this.trigger("queue");
-			this.progress = await job.done;
-			stop();
-			this.trigger("queue");
+			};
+			show();
+			job.onChange(show);
+			if (this.stopped) job.cancel();
+			const { items, runId, notesUpdated } = await job.done;
+			settled.push(...items.map(rename));
+			this.items = [...settled, ...rest];
+			if (runId) this.runIds.push(runId);
+			this.notesUpdated += notesUpdated;
+		};
+		if (arrivals.length) {
+			const sourcePath = plugin.lastNote()?.path ?? "";
+			await follow(
+				plugin.actions.add(arrivals, recipe, { folder: null, sourcePath }),
+				(item, index) => ({ ...item, path: arrivals[index]?.id ?? item.path }),
+				rest,
+			);
 		}
-		return { problems };
+		if (files.length) await follow(plugin.actions.optimize(files, recipe), (item) => item, []);
+		this.job = null;
+		this.busy = false;
+		this.trigger("progress");
 	}
 
 	stop(): void {
+		this.stopped = true;
 		this.job?.cancel();
 	}
 
 	dispose(): void {
-		this.job?.cancel();
+		this.stop();
 		for (const arrival of this.arrivals) URL.revokeObjectURL(arrival.url);
 	}
 }

@@ -134,7 +134,7 @@ export class OptimizeTab extends Component {
 		const { station, app, engine } = this.plugin;
 		this.list.empty();
 		this.rows.clear();
-		this.parent.toggleClass("has-pictures", station.count > 0 || station.progress !== null);
+		this.parent.toggleClass("has-pictures", station.count > 0);
 		const entries = [
 			...station.arrivals.map(({ id, name, bytes, url }) => ({
 				key: id,
@@ -148,7 +148,7 @@ export class OptimizeTab extends Component {
 		this.biggest = Math.max(
 			1,
 			...entries.map(({ size }) => size),
-			...(station.progress?.items ?? []).map((item) => item.sizeBefore),
+			...(station.items ?? []).map((item) => item.sizeBefore),
 		);
 		for (const { key, name, size, url, file } of entries) {
 			const element = this.list.createDiv({
@@ -190,7 +190,7 @@ export class OptimizeTab extends Component {
 			this.rows.set(key, { element, thumb, name: label, note, size: sizeLabel, signature: "" });
 		}
 		this.renderProgress();
-		if (station.progress) return;
+		if (station.items) return;
 		const first = entries[0]?.key ?? null;
 		if (!this.selected || !this.rows.has(this.selected)) {
 			if (first) this.select(first);
@@ -205,8 +205,7 @@ export class OptimizeTab extends Component {
 
 	private renderProgress(): void {
 		const { station } = this.plugin;
-		const { progress } = station;
-		for (const item of progress?.items ?? []) this.paintRow(item);
+		for (const item of station.items ?? []) this.paintRow(item);
 		this.element("is-busy", station.busy);
 		this.renderSummary();
 		this.renderActions();
@@ -248,13 +247,9 @@ export class OptimizeTab extends Component {
 
 	private renderSummary(): void {
 		const { station } = this.plugin;
-		const { progress } = station;
+		const { items } = station;
 		this.summary.empty();
-		if (station.saving) {
-			this.summary.createSpan({ text: `Saving ${countPictures(station.arrivals.length)} into your vault` });
-			return;
-		}
-		if (!progress) {
+		if (!items) {
 			if (!station.count) return;
 			const total =
 				station.files.reduce((sum, file) => sum + file.stat.size, 0) +
@@ -263,22 +258,22 @@ export class OptimizeTab extends Component {
 			this.linkButton(this.summary, "Clear the list", () => station.clear());
 			return;
 		}
-		const done = progress.items.filter(({ status }) => status === "done" || status === "ready");
-		const failed = progress.items.filter(({ status }) => status === "failed").length;
+		const done = items.filter(({ status }) => status === "done" || status === "ready");
+		const failed = items.filter(({ status }) => status === "failed").length;
 		const before = done.reduce((sum, item) => sum + item.sizeBefore, 0);
 		const after = done.reduce((sum, item) => sum + (item.sizeAfter ?? 0), 0);
-		const settled = progress.items.filter(({ status }) => status !== "waiting" && status !== "working").length;
-		if (!progress.finished) {
+		const settled = items.filter(({ status }) => status !== "waiting" && status !== "working").length;
+		if (station.busy) {
 			const meter = this.summary.createEl("progress", {
 				cls: "ims-progress",
-				attr: { max: String(progress.items.length) },
+				attr: { max: String(items.length) },
 			});
 			meter.value = settled;
 			const saved = formatBytes(Math.max(0, before - after));
 			this.summary.createSpan({
 				text:
-					settled < progress.items.length
-						? `${settled} of ${progress.items.length} finished. ${saved} smaller so far.`
+					settled < items.length
+						? `${settled} of ${items.length} finished. ${saved} smaller so far.`
 						: "Saving the pictures and updating your notes.",
 			});
 			return;
@@ -295,19 +290,19 @@ export class OptimizeTab extends Component {
 			done.length
 				? `${countPictures(done.length)} went from ${formatBytes(before)} to ${formatBytes(after)}.`
 				: "",
-			progress.notesUpdated ? `Links in ${countNotes(progress.notesUpdated)} were updated.` : "",
+			station.notesUpdated ? `Links in ${countNotes(station.notesUpdated)} were updated.` : "",
 			failed ? `${countPictures(failed)} could not be optimized. The reason is next to each one.` : "",
 		];
 		this.summary.createDiv({ text: facts.filter(Boolean).join(" ") });
 		const buttons = this.summary.createDiv({ cls: "ims-summary-buttons" });
-		const { runId } = progress;
-		if (runId)
-			this.linkButton(
-				buttons,
-				"Put everything back",
-				() => void this.plugin.putBack(runId).then(() => station.clear()),
-			);
+		const { runIds } = station;
+		if (runIds.length) this.linkButton(buttons, "Put everything back", () => void this.putBack(runIds));
 		this.linkButton(buttons, "Start a new list", () => station.clear());
+	}
+
+	private async putBack(runIds: string[]): Promise<void> {
+		for (const id of runIds) await this.plugin.putBack(id);
+		this.plugin.station.clear();
 	}
 
 	private linkButton(parent: HTMLElement, text: string, action: () => void): void {
@@ -334,19 +329,19 @@ export class OptimizeTab extends Component {
 		this.shownRecipe = recipe;
 		if (layoutChanged) this.renderRecipe();
 		this.renderActions();
-		if (!this.plugin.station.progress) this.tryLater();
+		if (!this.plugin.station.items) this.tryLater();
 	}
 
 	private renderActions(): void {
 		const { station, settings } = this.plugin;
 		this.actions.empty();
 		const running = station.busy;
-		const label = running ? (station.saving ? "Saving" : "Stop") : `Optimize ${countPictures(station.count)}`;
+		const label = running ? "Stop" : `Optimize ${countPictures(station.count)}`;
 		const run = this.actions.createEl("button", {
 			cls: running ? "" : "mod-cta",
 			text: station.count || running ? label : "Optimize",
 		});
-		run.disabled = station.saving || (!running && (station.count === 0 || station.progress?.finished === true));
+		run.disabled = !running && (station.count === 0 || station.finished);
 		run.addEventListener("click", () => (station.busy ? station.stop() : void this.start()));
 		if (!running && !sameRecipe(station.recipe, settings.recipe)) {
 			this.linkButton(this.actions, "Use these choices every time", () => {
@@ -362,8 +357,7 @@ export class OptimizeTab extends Component {
 	private async start(): Promise<void> {
 		this.trial?.abort();
 		this.stage.setMessage("");
-		const { problems } = await this.plugin.station.start();
-		if (problems.length) new Notice(problems.join("\n"), 10_000);
+		await this.plugin.station.start();
 	}
 
 	// ------------------------------------------------------------ trying a recipe on one picture
@@ -389,7 +383,7 @@ export class OptimizeTab extends Component {
 	private async tryOut(): Promise<void> {
 		const { station, engine, app } = this.plugin;
 		const key = this.selected;
-		const finished = station.progress?.items.find((item) => item.path === key);
+		const finished = station.items?.find((item) => item.path === key);
 		if (!key || station.busy) return;
 		if (finished) {
 			await this.showResult(finished);
@@ -458,26 +452,26 @@ export class OptimizeTab extends Component {
 
 	private async showResult(item: JobItem): Promise<void> {
 		const { station, history, app, engine } = this.plugin;
-		const runId = station.progress?.runId;
-		if (item.status !== "done" || !runId) {
+		const now = item.status === "done" && item.newPath ? app.vault.getFileByPath(item.newPath) : null;
+		if (!now) {
 			const file = app.vault.getFileByPath(item.path);
-			if (file)
-				this.stage.show(
-					{ ...(await pictureUrl(app, engine, file, 2400)), label: "Now", bytes: item.sizeBefore },
-					null,
-				);
+			const arrival = station.arrivals.find(({ id }) => id === item.path);
+			const url = file ? (await pictureUrl(app, engine, file, 2400)).url : arrival?.url;
+			if (url) this.stage.show({ url, label: "Now", bytes: item.sizeBefore }, null);
 			this.verdict.setText(item.detail ?? "");
 			return;
 		}
-		const run = (await history.runs()).find(({ id }) => id === runId);
-		const record = run?.items.find(({ originalPath }) => originalPath === item.path);
-		const now = app.vault.getFileByPath(item.newPath ?? item.path);
-		const original = record ? await history.readOriginal(runId, record.id) : null;
-		if (!now || this.selected !== item.path) return;
+		const { run, record } =
+			(await history.runs())
+				.filter(({ id }) => station.runIds.includes(id))
+				.flatMap((run) => run.items.map((record) => ({ run, record })))
+				.find(({ record }) => record.currentPath === now.path) ?? {};
+		const original = run && record ? await history.readOriginal(run.id, record.id) : null;
+		if (this.selected !== item.path) return;
 		const url = app.vault.getResourcePath(now);
 		const after = { url, label: "After", bytes: item.sizeAfter ?? now.stat.size };
 		if (original) {
-			const before = URL.createObjectURL(new Blob([original], { type: svgType(item.path) }));
+			const before = URL.createObjectURL(new Blob([original], { type: svgType(record?.originalPath ?? "") }));
 			this.releaseTrial();
 			this.trialUrls = [before];
 			this.stage.show({ url: before, label: "Before", bytes: item.sizeBefore }, after);

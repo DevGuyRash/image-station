@@ -77,7 +77,13 @@ export class Ledger implements History {
 			const records: RecordRun[] = [];
 			const stored = new Set(files);
 			for (const path of files)
-				if (/\/[a-f\d-]{36}\.json$/.test(path)) records.push(parseRun(await this.disk.read(path)));
+				if (/\/[a-f\d-]{36}\.json$/.test(path))
+					try {
+						records.push(parseRun(await this.disk.read(path)));
+					} catch (e) {
+						// One damaged record must not take the others, or the whole plugin, with it.
+						console.error("Image Station skipped " + path, e);
+					}
 			this.records = records.sort((a, b) => b.startedAt - a.startedAt);
 			if (await this.disk.exists(pending)) {
 				const data = await this.disk.read(pending);
@@ -91,7 +97,7 @@ export class Ledger implements History {
 				)
 					throw new Error("Cannot read the unfinished run.");
 				parseRun(JSON.stringify(journal.run));
-				if (!records.some((r) => r.id === journal.run.id)) await this.rollback(journal);
+				if (!stored.has(record(journal.run.id))) await this.rollback(journal);
 				else await this.disk.remove(pending);
 			}
 			for (const run of records) {

@@ -6,11 +6,12 @@ import type {
 	PictureEngine,
 	SettingsSource,
 	Recipe,
+	JobItem,
 	JobItemStatus,
 	JobProgress,
 	Job,
 	IncomingPicture,
-	WebPicture,
+	RunAction,
 } from "../contracts";
 import type { Change } from "./changes";
 import { Ledger } from "./history";
@@ -61,14 +62,18 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		if (!library.isPicture(file) || vault.getFileByPath(file.path) !== file)
 			throw new Error("Choose a picture that is still in the vault.");
 	}
-	function optimize(files: TFile[], recipe: Recipe): Job {
-		recipe = { ...recipe };
-		const unique = [...new Set(files)];
-		const items: JobProgress["items"][number][] = unique.map((file) => ({
-			path: file.path,
-			status: "waiting",
-			sizeBefore: file.stat.size,
-		}));
+	/** Makes the change once nothing else can touch the vault, so paths and contents are checked when they count. */
+	type Build = (reserved: Names) => Promise<Change>;
+	/**
+	 * Prepares pictures side by side, then saves them together as one run. Only saving is exclusive: a paste or the
+	 * history must not wait for a long folder.
+	 */
+	function start(
+		action: RunAction,
+		items: JobItem[],
+		prepare: (index: number, signal: AbortSignal) => Promise<Build | null>,
+		after: Promise<unknown> = Promise.resolve(),
+	): Job {
 		const progress: JobProgress = { items, finished: false, runId: null, notesUpdated: 0 };
 		const controller = new AbortController(),
 			{ signal } = controller;
@@ -81,93 +86,60 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 					console.error(e);
 				}
 		};
-		const cancel = () => controller.abort();
 		active.add(controller);
-		const changes = new Map<number, Change>();
-		const done = history
-			.exclusive(async () => {
-				const reserved = names();
-				await pool(unique, Math.max(1, engine.concurrency), async (file, i) => {
-					if (signal.aborted) return;
-					const item = items[i]!;
-					item.status = "working";
+		const settle = (item: JobItem, e: unknown) => {
+			item.status = signal.aborted ? "cancelled" : "failed";
+			item.detail = message(e);
+		};
+		const work = async () => {
+			await after;
+			await history.exclusive(() => Promise.resolve());
+			const ready = new Map<number, Build>();
+			await pool(items, Math.max(1, engine.concurrency), async (item, i) => {
+				if (signal.aborted) return;
+				item.status = "working";
+				notify();
+				try {
+					const build = await prepare(i, signal);
+					if (build) {
+						ready.set(i, build);
+						item.status = "ready";
+					}
+				} catch (e) {
+					settle(item, e);
+				} finally {
 					notify();
-					try {
-						valid(file);
-						if (file.path !== item.path) throw new Error("The picture moved while waiting.");
-						const data = await vault.readBinary(file);
-						const digest = await hash(data);
-						if (covered(history.previous(item.path, digest), recipe)) {
-							item.status = "unchanged";
-							item.detail = "Already optimized. These settings would not compress it further.";
-							return;
-						}
-						signal.throwIfAborted();
-						const result = await engine.optimize(data, file.name, recipe, { signal });
-						signal.throwIfAborted();
-						if (result.status === "unchanged") {
-							item.status = "unchanged";
-							item.detail = {
-								"already-small": "Already small enough.",
-								animation: "Kept the animation.",
-								"unsupported-for-method": "Try another method for this picture.",
-							}[result.reason];
-							return;
-						}
-						await history.read(item.path, digest);
-						const to =
-							file.extension.toLowerCase() === result.extension
-								? item.path
-								: reserved.reserve(replaceExtension(item.path, result.extension));
-						// A Blob can leave memory while a large folder waits for its turn to be saved.
-						const bytes = new Blob([result.bytes.slice()]);
-						Object.assign(item, {
-							status: "ready",
-							newPath: to,
-							sizeAfter: bytes.size,
-							detail: result.technique,
-						});
-						changes.set(i, {
-							from: item.path,
-							to,
-							bytes,
-							before: digest,
-							recipe,
-							technique: result.technique,
-						});
-					} catch (e) {
-						item.status = signal.aborted ? "cancelled" : "failed";
-						item.detail = message(e);
-					} finally {
-						notify();
-					}
-				});
-				// Stopping keeps the pictures that are already compressed.
-				for (const [i, c] of changes) {
-					try {
-						await history.read(c.from!, c.before);
-					} catch (e) {
-						changes.delete(i);
-						items[i]!.status = "failed";
-						items[i]!.detail = message(e);
-					}
 				}
+			});
+			// Stopping keeps the pictures that are already compressed.
+			if (!ready.size) return;
+			await history.exclusive(async () => {
+				const reserved = names();
+				const changes = new Map<JobItem, Change>();
+				for (const [i, item] of items.entries())
+					try {
+						const change = await ready.get(i)?.(reserved);
+						if (change) changes.set(item, change);
+					} catch (e) {
+						item.status = "failed";
+						item.detail = message(e);
+					}
 				if (!changes.size) return;
-				const run = await history.commit("optimize", [...changes.values()]);
+				const run = await history.commit(action, [...changes.values()]);
 				progress.runId = run.id;
 				progress.notesUpdated = run.notesUpdated;
-				for (const i of changes.keys()) items[i]!.status = "done";
-			})
+				for (const [item, change] of changes) {
+					item.status = "done";
+					item.newPath = change.to!;
+				}
+			});
+		};
+		const done = work()
 			.catch((e) => {
-				for (const item of items)
-					if (unsettled.has(item.status)) {
-						item.status = signal.aborted ? "cancelled" : "failed";
-						item.detail = message(e);
-					}
+				for (const item of items) if (unsettled.has(item.status)) settle(item, e);
 			})
 			.then(() => {
 				for (const item of items) if (unsettled.has(item.status)) item.status = "cancelled";
-				changes.clear();
 				active.delete(controller);
 				progress.finished = true;
 				notify();
@@ -177,7 +149,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		return {
 			progress,
 			done,
-			cancel,
+			cancel: () => controller.abort(),
 			onChange(fn) {
 				listeners.add(fn);
 				return () => {
@@ -186,67 +158,129 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 			},
 		};
 	}
+	// A Blob can leave memory while a large folder waits for its turn to be saved.
+	const stored = (bytes: Uint8Array) => new Blob([bytes.slice()]);
 
-	async function incoming(
+	let optimizing: Promise<unknown> = Promise.resolve();
+	function optimize(files: TFile[], recipe: Recipe): Job {
+		recipe = { ...recipe };
+		const unique = [...new Set(files)];
+		const items: JobItem[] = unique.map((file) => ({
+			path: file.path,
+			status: "waiting",
+			sizeBefore: file.stat.size,
+		}));
+		const job = start(
+			"optimize",
+			items,
+			async (i, signal) => {
+				const item = items[i]!,
+					file = unique[i]!,
+					from = item.path;
+				valid(file);
+				if (file.path !== from) throw new Error("The picture moved while waiting.");
+				const data = await vault.readBinary(file);
+				const digest = await hash(data);
+				const unchanged = (detail: string) => {
+					item.status = "unchanged";
+					item.detail = detail;
+					return null;
+				};
+				if (covered(history.previous(from, digest), recipe))
+					return unchanged("Already optimized. These settings would not compress it further.");
+				const result = await engine.optimize(data, file.name, recipe, { signal });
+				if (result.status === "unchanged")
+					return unchanged(
+						{
+							"already-small": "Already small enough.",
+							animation: "Kept the animation.",
+							"unsupported-for-method": "Try another method for this picture.",
+						}[result.reason],
+					);
+				const bytes = stored(result.bytes),
+					{ extension, technique } = result;
+				item.sizeAfter = bytes.size;
+				item.detail = technique;
+				return async (reserved) => {
+					await history.read(from, digest);
+					const to =
+						file.extension.toLowerCase() === extension
+							? from
+							: reserved.reserve(replaceExtension(from, extension));
+					return { from, to, bytes, before: digest, recipe, technique };
+				};
+			},
+			optimizing,
+		);
+		optimizing = job.done;
+		return job;
+	}
+
+	/** Optimizes a picture that is not in the vault yet. It is saved as it is when that fails, never lost. */
+	async function prepareNew(
 		input: IncomingPicture,
 		recipe: Recipe | null,
-		dir: string | null,
-		source: string,
+		item: JobItem,
+		signal: AbortSignal,
+		where: { folder: string | null; sourcePath: string },
 		index: number,
-		reserved: Names,
-	): Promise<Change> {
+	): Promise<Build> {
 		let name = input.name.split(/[\\/]/).pop()!,
-			bytes = input.bytes,
-			technique = "Original";
+			bytes = new Blob([input.bytes]),
+			technique = "Saved as it was";
 		if (!picture.test(name)) throw new Error("Choose a picture with a supported file name.");
 		let applied: Recipe | undefined;
 		if (recipe)
 			try {
-				const result = await engine.optimize(bytes.slice(0), name, recipe);
+				const result = await engine.optimize(input.bytes.slice(0), name, recipe, { signal });
 				if (result.status === "optimized") {
-					bytes = result.bytes.slice().buffer;
+					bytes = stored(result.bytes);
 					name = replaceExtension(name, result.extension);
 					technique = result.technique;
-					applied = recipe;
+					applied = { ...recipe };
 				}
 			} catch {
-				technique = "Saved the original because optimization failed.";
+				signal.throwIfAborted();
+				technique = "Saved as it was, because it could not be optimized";
 			}
 		const pattern = settings().addNamePattern;
 		const size = /\{(width|height)\}/.test(pattern)
-			? await engine.inspect(bytes.slice(0), name).catch(() => undefined)
+			? await engine.inspect(await bytes.arrayBuffer(), name, { signal }).catch(() => undefined)
 			: undefined;
-		const clean = namePattern("", name, "", index, new Date());
-		const path =
-			dir === null
-				? await fileManager.getAvailablePathForAttachment(clean, source)
-				: join(dir.replace(/^\/+|\/+$/g, ""), clean);
-		const to = reserved.reserve(
-			namePattern(pattern, path, source.split("/").pop()!.replace(/\.md$/i, ""), index, new Date(), size),
-		);
-		const incoming = applied
-			? { path: replaceExtension(to, input.name.split(".").pop()!), bytes: input.bytes }
-			: undefined;
-		return { from: null, to, bytes: new Blob([bytes]), technique, recipe: applied, incoming };
+		item.sizeBefore = input.bytes.byteLength;
+		item.sizeAfter = bytes.size;
+		item.detail = technique;
+		return async (reserved) => {
+			const { folder: dir, sourcePath } = where,
+				date = new Date();
+			const clean = namePattern("", name, "", index, date);
+			const path =
+				dir === null
+					? await fileManager.getAvailablePathForAttachment(clean, sourcePath)
+					: join(dir.replace(/^\/+|\/+$/g, ""), clean);
+			const note = sourcePath.split("/").pop()!.replace(/\.md$/i, "");
+			const to = reserved.reserve(namePattern(pattern, path, note, index, date, size));
+			return {
+				from: null,
+				to,
+				bytes,
+				technique,
+				recipe: applied,
+				incoming: applied && {
+					path: replaceExtension(to, input.name.split(".").pop()!),
+					bytes: input.bytes,
+				},
+			};
+		};
 	}
-	async function download({ url, file }: WebPicture, index: number, recipe: Recipe | null, reserved: Names) {
+	async function download(url: string): Promise<IncomingPicture> {
 		const parsed = new URL(url);
 		if (!/^https?:$/.test(parsed.protocol)) throw new Error("Choose a web address.");
-		const response = await requestUrl({ url });
-		const bytes = response.arrayBuffer;
+		const { arrayBuffer: bytes } = await requestUrl({ url });
 		if (bytes.byteLength > 25 * 1024 * 1024) throw new Error("This picture is larger than 25 MB.");
 		const name = decode(parsed.pathname.split("/").pop()!) || "Picture";
-		const info = await engine.inspect(bytes.slice(0), name);
-		const change = await incoming(
-			{ name: replaceExtension(name, info.kind), bytes },
-			recipe,
-			null,
-			file.path,
-			index,
-			reserved,
-		);
-		change.source = { note: file.path, url };
-		return change;
+		const { kind } = await engine.inspect(bytes.slice(0), name);
+		return { name: replaceExtension(name, kind), bytes };
 	}
 	const actions: PictureActions = {
 		optimize,
@@ -323,40 +357,34 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				]);
 				return vault.getFileByPath(to)!;
 			}),
-		add: (pictures, recipe, where) =>
-			history.exclusive(async () => {
-				const failed: { name: string; reason: string }[] = [],
-					files: TFile[] = [],
-					reserved = names();
-				for (const [i, pic] of pictures.entries())
-					try {
-						const change = await incoming(pic, recipe, where.folder, where.sourcePath, i + 1, reserved);
-						await history.commit("add", [change]);
-						files.push(vault.getFileByPath(change.to!)!);
-					} catch (e) {
-						failed.push({ name: pic.name, reason: message(e) });
-					}
-				return { files, failed };
-			}),
-		saveWebPictures: (pictures, recipe) =>
-			history.exclusive(async () => {
-				const failed: { url: string; reason: string }[] = [],
-					changes: Change[] = [],
-					reserved = names();
-				const seen = new Set<string>();
-				for (const [i, pic] of pictures.entries())
-					try {
-						const key = pic.file.path + "\n" + pic.url;
-						if (seen.has(key)) continue;
-						seen.add(key);
-						if (!(await library.note(pic.file, true)).refs.some((link) => link.web && link.raw === pic.url))
-							throw new Error("This link has changed.");
-						changes.push(await download(pic, i + 1, recipe, reserved));
-					} catch (e) {
-						failed.push({ url: pic.url, reason: message(e) });
-					}
-				return { run: changes.length ? await history.commit("download", changes) : null, failed };
-			}),
+		add(pictures, recipe, where) {
+			const items: JobItem[] = pictures.map(({ name, bytes }) => ({
+				path: name,
+				status: "waiting",
+				sizeBefore: bytes.byteLength,
+			}));
+			return start("add", items, (i, signal) =>
+				prepareNew(pictures[i]!, recipe, items[i]!, signal, where, i + 1),
+			);
+		},
+		saveWebPictures(pictures, recipe) {
+			const unique = [...new Map(pictures.map((pic) => [pic.file.path + "\n" + pic.url, pic])).values()];
+			const items: JobItem[] = unique.map(({ url }) => ({ path: url, status: "waiting", sizeBefore: 0 }));
+			return start("download", items, async (i, signal) => {
+				const { file, url } = unique[i]!;
+				const linked = async () => {
+					if (!(await library.note(file, true)).refs.some((link) => link.web && link.raw === url))
+						throw new Error("This link has changed.");
+				};
+				await linked();
+				const where = { folder: null, sourcePath: file.path };
+				const build = await prepareNew(await download(url), recipe, items[i]!, signal, where, i + 1);
+				return async (reserved) => {
+					await linked();
+					return { ...(await build(reserved)), source: { note: file.path, url } };
+				};
+			});
+		},
 	};
 	return { library, history, actions };
 }

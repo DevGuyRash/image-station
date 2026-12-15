@@ -63,7 +63,7 @@ describe("the station", () => {
 		await obsidianPage.resetVault();
 		await withPlugin(async (plugin) => {
 			plugin.station.stop();
-			await plugin.station.job?.done;
+			while (plugin.station.busy) await new Promise((resolve) => window.setTimeout(resolve, 20));
 			plugin.station.clear();
 			plugin.settings.sizeRules = [];
 			plugin.settings.optimizeOnAdd = false;
@@ -112,8 +112,13 @@ describe("the station", () => {
 		await expect($$(".ims-row")).toBeElementsArrayOfSize(2);
 		expect(await paths()).toEqual(["Start.md"]);
 		await press("Optimize 2 pictures");
-		await browser.waitUntil(async () => (await paths()).length === 3, { timeout: 60_000 });
-		expect((await paths()).every((path) => /^(Start\.md|boat\.\w+|harbor\.\w+)$/.test(path))).toBe(true);
+		await $(".ims-headline").waitForDisplayed({ timeout: 60_000 });
+		await expect($(".ims-headline")).toHaveText(/^You saved /);
+		expect(await paths()).toEqual(["Start.md", "boat.webp", "harbor.webp"]);
+		expect(await $$(".ims-row-name").map((name) => name.getText())).toEqual(["boat.webp", "harbor.webp"]);
+		await press("Put everything back");
+		await browser.waitUntil(async () => (await paths()).includes("boat.png"));
+		expect(await paths()).toEqual(["Start.md", "boat.png", "harbor.png"]);
 	});
 
 	it("sizes a picture from its right-click menu in reading view", async () => {

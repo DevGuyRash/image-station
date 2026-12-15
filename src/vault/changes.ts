@@ -114,14 +114,10 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 				// A new namesake can steal an existing short link.
 				next = retarget(link, file.path, link.path, false);
 			}
-			if (
-				next !== undefined &&
-				next !== link.raw &&
-				file.extension === "canvas" &&
-				JSON.stringify(next).slice(1, -1) !== next
-			)
-				throw new Error("Choose a simpler name for this canvas link.");
-			if (next !== undefined && next !== link.raw) edits.push({ from: link.from, to: link.to, text: next });
+			if (next !== undefined && next !== link.raw) {
+				const written = file.extension === "canvas" ? JSON.stringify(next).slice(1, -1) : next;
+				edits.push({ from: link.from, to: link.to, text: written });
+			}
 		}
 		if (edits.length) {
 			// Distinguish redirected links from links which already pointed at the kept duplicate.

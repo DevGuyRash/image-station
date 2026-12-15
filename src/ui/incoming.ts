@@ -50,18 +50,28 @@ export class IncomingPictures {
 		const note = info.file;
 		const marker = `%%adding ${countPictures(files.length)} ${Date.now()}-${this.next++}%%`;
 		editor.replaceSelection(marker);
-		let text = "";
-		try {
-			const pictures = (await picturesFrom(files)).map(named);
-			const { files: added, failed } = await plugin.actions.add(pictures, plugin.settings.recipe, {
-				folder: null,
-				sourcePath: note?.path ?? "",
-			});
-			text = added.map((file) => embed(plugin, file, note?.path ?? "")).join("\n");
-			if (failed.length) plugin.announce(failed.map(({ name, reason }) => `${name}: ${reason}`).join("\n"));
-		} catch (error) {
-			plugin.announce(errorText(error));
+		const sourcePath = note?.path ?? "";
+		const embeds: string[] = [];
+		const problems: string[] = [];
+		const { vault, fileManager } = plugin.app;
+		const pictures = (await picturesFrom(files)).map(named);
+		const { items } = await plugin.actions.add(pictures, plugin.settings.recipe, { folder: null, sourcePath }).done;
+		for (const [index, { name, bytes }] of pictures.entries()) {
+			const item = items[index];
+			let file = item?.newPath ? vault.getFileByPath(item.newPath) : null;
+			try {
+				// What was pasted may exist nowhere else, so save it the way Obsidian would.
+				file ??= await vault.createBinary(
+					await fileManager.getAvailablePathForAttachment(name, sourcePath),
+					bytes,
+				);
+				embeds.push(embed(plugin, file, sourcePath));
+			} catch (error) {
+				problems.push(`${name}: ${errorText(error)}`);
+			}
 		}
+		if (problems.length) plugin.announce(problems.join("\n"));
+		const text = embeds.join("\n");
 		const start = editor.getValue().indexOf(marker);
 		if (start >= 0) editor.replaceRange(text, editor.offsetToPos(start), editor.offsetToPos(start + marker.length));
 		else if (note) await plugin.app.vault.process(note, (content) => content.replace(marker, () => text));

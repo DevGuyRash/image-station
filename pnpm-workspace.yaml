@@ -8,7 +8,7 @@ allowBuilds:
     esbuild: true
     geckodriver: false
 
-# css-what 8.1 closes selector-parsing advisories in SVGO's tree. Keep Obsidian's CodeMirror SDK on one nominal type graph. Mocha and WDIO also
+# css-what 8.1 closes selector-parsing advisories in the test toolchain. Keep Obsidian's CodeMirror SDK on one nominal type graph. Mocha and WDIO also
 # request vulnerable transitive versions; the patched overrides preserve their
 # consumed APIs and support this repo's Node 22 floor.
 overrides:

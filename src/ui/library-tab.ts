@@ -389,10 +389,12 @@ export class LibraryTab extends Component {
 	private async saveWeb(pictures: LibraryReport["web"]): Promise<void> {
 		const progress = new Notice(`Saving ${countPictures(pictures.length)}`, 0);
 		await this.act(async () => {
-			const { failed } = await this.plugin.actions.saveWebPictures(pictures, this.plugin.settings.recipe);
-			const saved = pictures.length - failed.length;
+			const { items } = await this.plugin.actions.saveWebPictures(pictures, this.plugin.settings.recipe).done;
+			const failed = items.filter(({ status }) => status !== "done");
+			const saved = items.length - failed.length;
 			if (saved) new Notice(`Saved ${countPictures(saved)} into your vault.`);
-			if (failed.length) new Notice(failed.map(({ url, reason }) => `${url}\n${reason}`).join("\n\n"), 12_000);
+			if (failed.length)
+				new Notice(failed.map(({ path, detail }) => `${path}\n${detail ?? ""}`).join("\n\n"), 12_000);
 		});
 		progress.hide();
 	}

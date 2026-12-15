@@ -173,13 +173,13 @@ describe("vault safeguards", () => {
 			const { actions, history, settings } = (app as Host).plugins.plugins["image-station"];
 			const v = app.vault;
 			settings.addNamePattern = "{note}-{nn}";
-			const { files, failed } = await actions.add(
+			const { items } = await actions.add(
 				[{ name: "data.png", bytes: new Uint8Array([1, 9]).buffer }],
 				settings.recipe,
 				{ folder: null, sourcePath: "Start.md" },
-			);
+			).done;
 			settings.addNamePattern = "";
-			const file = files[0]!;
+			const file = v.getFileByPath(items[0]!.newPath!)!;
 			const note = await v.create("guard.md", "~~~\n![[Start-01.png]]\n~~~");
 			const blocked = await actions.remove([file]).then(
 				() => false,
@@ -192,7 +192,7 @@ describe("vault safeguards", () => {
 			await history.clearOriginals();
 			return {
 				path: file.path,
-				failed,
+				status: items[0]!.status,
 				blocked,
 				data: [...new Uint8Array(data!)],
 				undo,
@@ -203,7 +203,7 @@ describe("vault safeguards", () => {
 		});
 		expect(result).toEqual({
 			path: "Start-01.png",
-			failed: [],
+			status: "done",
 			blocked: true,
 			data: [1, 9],
 			undo: { restored: 1, skipped: [] },
@@ -277,12 +277,12 @@ describe("vault integration", () => {
 				const text = "![cap](" + base + "/local.png) ![alt](" + base + "/bad.jpg)";
 				const note = await app.vault.create("web.md", text);
 				const requests = (await library.scan()).web.filter((p) => p.file === note);
-				const { run, failed } = await actions.saveWebPictures(requests, null);
+				const { items, runId } = await actions.saveWebPictures(requests, null).done;
 				const after = await app.vault.read(note);
-				const undo = await history.restore(run!.id);
+				const undo = await history.restore(runId!);
 				return {
 					requests: requests.length,
-					failed: failed.length,
+					statuses: items.map(({ status }) => status),
 					local: after === "![cap](local.png) ![alt](" + base + "/bad.jpg)",
 					undo,
 					restored: (await app.vault.read(note)) === text,
@@ -290,7 +290,7 @@ describe("vault integration", () => {
 			}, "http://127.0.0.1:" + address.port);
 			expect(result).toEqual({
 				requests: 2,
-				failed: 1,
+				statuses: ["done", "failed"],
 				local: true,
 				undo: { restored: 1, skipped: [] },
 				restored: true,
@@ -474,12 +474,12 @@ describe("vault imports and indexing", () => {
 				ctx.fillRect(x, 0, 1, 200);
 			}
 			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
-			const { files } = await actions.add(
+			const { items } = await actions.add(
 				[{ name: "paste.png", bytes }],
 				{ ...settings.recipe, method: "convert", format: "webp" },
 				{ folder: "/", sourcePath: "Start.md" },
-			);
-			const item = files[0]!;
+			).done;
+			const item = v.getFileByPath(items[0]!.newPath!)!;
 			const run = (await history.runs())[0]!;
 			const note = await v.create("PasteTest.md", "![[paste.webp]]");
 			const plan = await actions.planRename([item], "{note}-{width}x{height}-{nn}");
@@ -521,6 +521,87 @@ describe("vault imports and indexing", () => {
 			link: "![[paste.png]] [[paste.png]]",
 			same: true,
 		});
+	});
+	it("follows links in a canvas written by another program, whatever it escaped", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { actions, history, library } = (app as Host).plugins.plugins["image-station"];
+			const v = app.vault;
+			const file = await v.createBinary("café.png", new Uint8Array([1, 2]).buffer);
+			const nodes = [
+				{ type: "file", file: "café.png" },
+				{ type: "text", text: '✓ "look"\n![[café.png|30]] end' },
+			];
+			const escaped = JSON.stringify({ nodes })
+				.replace(/[\u0080-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
+				.replace("end", "\\/ end");
+			const board = await v.create("Escaped.canvas", escaped);
+			const uses = (await library.scan()).pictures.find((p) => p.file === file)?.uses[0]?.count;
+			const run = await actions.rename([{ file, newPath: "bar é.png" }]);
+			const read = async () =>
+				(JSON.parse(await v.read(board)) as { nodes: { file?: string; text?: string }[] }).nodes.map(
+					(node) => node.file ?? node.text,
+				);
+			const after = await read();
+			const undo = await history.restore(run.id);
+			return { uses, after, undo, restored: await read() };
+		});
+		expect(result).toEqual({
+			uses: 2,
+			after: ["bar é.png", '✓ "look"\n![[bar é.png|30]] / end'],
+			undo: { restored: 1, skipped: [] },
+			restored: ["café.png", '✓ "look"\n![[café.png|30]] / end'],
+		});
+	});
+	it("saves a pasted picture and shows history while a long run is still going", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { actions, engine, history, settings } = (app as Host).plugins.plugins["image-station"];
+			const v = app.vault;
+			const slow = await v.createBinary("slow.png", new Uint8Array([4]).buffer);
+			const original = engine.optimize;
+			let release = () => {};
+			const gate = new Promise<void>((resolve) => (release = resolve));
+			engine.optimize = async (data, name, recipe, options) => {
+				if (name === "slow.png") await gate;
+				return original(data, name, recipe, options);
+			};
+			try {
+				const long = actions.optimize([slow], settings.recipe);
+				const same = [1, 2].map((n) => ({ name: "pasted.png", bytes: new Uint8Array([n]).buffer }));
+				const { items } = await actions.add(same, settings.recipe, { folder: "", sourcePath: "" }).done;
+				const run = (await history.runs())[0];
+				const early = !long.progress.finished;
+				release();
+				await long.done;
+				return { early, action: run?.action, size: run?.items.length, saved: items.map((i) => i.newPath) };
+			} finally {
+				release();
+				engine.optimize = original;
+			}
+		});
+		expect(result).toEqual({ early: true, action: "add", size: 2, saved: ["pasted.png", "pasted 1.png"] });
+	});
+	it("keeps working when one history record is damaged", async () => {
+		const id = await browser.executeObsidian(async ({ app }) => {
+			const { actions } = (app as Host).plugins.plugins["image-station"];
+			const file = await app.vault.createBinary("first.png", new Uint8Array([1]).buffer);
+			const run = await actions.rename([{ file, newPath: "second.png" }]);
+			await app.vault.adapter.write(".image-station/00000000-0000-0000-0000-000000000000.json", '{"id":');
+			return run.id;
+		});
+		await browser.executeObsidian(async ({ app }) => {
+			const { plugins } = app as Host & {
+				plugins: { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> };
+			};
+			await plugins.disablePlugin("image-station");
+			await plugins.enablePlugin("image-station");
+		});
+		const result = await browser.executeObsidian(async ({ app }, run) => {
+			const { history } = (app as Host).plugins.plugins["image-station"];
+			const undo = await history.restore(run);
+			await app.vault.adapter.remove(".image-station/00000000-0000-0000-0000-000000000000.json");
+			return { undo, back: !!app.vault.getFileByPath("first.png") };
+		}, id);
+		expect(result).toEqual({ undo: { restored: 1, skipped: [] }, back: true });
 	});
 });
 describe("vault batch safety", () => {
