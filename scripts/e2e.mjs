@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Launch the E2E suite on a virtual display where one is available.
@@ -37,6 +40,14 @@ function virtualDisplayEnv() {
 /** A laptop-sized screen: layouts and vh-based picture sizes are measured against it. */
 const VIRTUAL_SCREEN = "-screen 0 1440x900x24";
 
+/**
+ * Obsidian listens for its command line on a socket in the runtime folder and
+ * removes that socket when it closes. Sharing the folder would cut off the
+ * Obsidian that the person running these tests has open.
+ */
+const runtimeDir = process.platform === "linux" ? mkdtempSync(join(tmpdir(), "image-station-e2e-")) : null;
+if (runtimeDir) process.env.XDG_RUNTIME_DIR = runtimeDir;
+
 const run =
 	!alreadyVirtual && canVirtualize
 		? spawnSync("xvfb-run", ["-a", "-s", VIRTUAL_SCREEN, "wdio", ...wdio], {
@@ -45,6 +56,7 @@ const run =
 			})
 		: spawnSync("wdio", wdio, { stdio: "inherit" });
 
+if (runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
 if (run.error) {
 	console.error(`image-station: could not start the E2E runner — ${run.error.message}`);
 	process.exit(1);
