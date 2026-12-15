@@ -1,4 +1,4 @@
-import type { OptimizeOutcome, Recipe, UnchangedReason } from "./contracts";
+import type { OptimizeOutcome, PictureInfo, Recipe, UnchangedReason } from "./contracts";
 
 const UNCHANGED: Record<UnchangedReason, string> = {
 	"already-small": "Already as small as it gets with these choices.",
@@ -7,10 +7,15 @@ const UNCHANGED: Record<UnchangedReason, string> = {
 	"unsupported-for-method": "This picture cannot be shrunk this way. Try Smart or Convert.",
 };
 
-/** Why the engine left a picture alone, and whether it still says where it was taken. */
+/** Why the engine left a picture alone. */
 export function whyUnchanged(
 	{ reason, before }: Extract<OptimizeOutcome, { status: "unchanged" }>,
-	{ keepMetadata }: Recipe,
+	recipe: Recipe,
 ): string {
-	return UNCHANGED[reason] + (before.hasMetadata && !keepMetadata ? " It still has its camera details." : "");
+	return [UNCHANGED[reason], detailsLeft(before, recipe)].filter(Boolean).join(" ");
+}
+
+/** Someone who wants camera details gone has to hear when they are not. */
+export function detailsLeft({ hasMetadata }: PictureInfo, { keepMetadata }: Recipe): string {
+	return hasMetadata && !keepMetadata ? "It still has its camera details." : "";
 }

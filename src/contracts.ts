@@ -174,7 +174,7 @@ export interface Job {
 	readonly progress: JobProgress;
 	/** Called on every change; returns an unsubscribe function. */
 	onChange(listener: (progress: JobProgress) => void): () => void;
-	/** Finishes the picture being written, starts nothing new, and leaves every link working. */
+	/** Starts no further picture, saves the ones that are ready, and leaves every link working. */
 	cancel(): void;
 	/** Resolves when all work, including link updates, has stopped. Never rejects for a single bad picture. */
 	readonly done: Promise<JobProgress>;
@@ -301,6 +301,8 @@ export interface PictureLink {
 	note: TFile;
 	/** The embed element in the document. */
 	element: HTMLElement;
+	/** The picture shown, or null when it is on the web or missing. */
+	file: TFile | null;
 }
 
 export type SizeSource = "link" | "note" | "rule" | "none";

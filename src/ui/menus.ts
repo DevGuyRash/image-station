@@ -49,17 +49,11 @@ export class PictureMenus {
 		event.preventDefault();
 		event.stopPropagation();
 		const menu = new Menu();
-		const file = this.fileOf(link);
+		const { file } = link;
 		// Fires file-menu, which adds our items along with everyone else's.
 		if (file) this.plugin.app.workspace.handleLinkContextMenu(menu, file.path, link.note.path);
 		else this.addSizeItem(menu, link);
 		menu.showAtMouseEvent(event);
-	}
-
-	fileOf(link: PictureLink): TFile | null {
-		const source = link.element.getAttribute("src") ?? "";
-		const path = decodeSafely(source).split("#")[0] ?? "";
-		return this.plugin.app.metadataCache.getFirstLinkpathDest(path, link.note.path);
 	}
 
 	private onFileMenu(menu: Menu, file: TAbstractFile, source: string): void {
@@ -96,7 +90,7 @@ export class PictureMenus {
 			);
 		} else if (file instanceof TFile && plugin.library.isPicture(file)) {
 			const link = source === "link-context-menu" ? this.pointed : null;
-			if (link && this.fileOf(link)?.path === file.path) this.addSizeItem(menu, link);
+			if (link?.file === file) this.addSizeItem(menu, link);
 			this.addPictureItems(menu, file);
 		}
 	}
@@ -160,13 +154,5 @@ export class PictureMenus {
 
 	private conversion(format: OutputFormat): Recipe {
 		return { ...this.plugin.settings.recipe, method: "convert", format };
-	}
-}
-
-function decodeSafely(text: string): string {
-	try {
-		return decodeURIComponent(text);
-	} catch {
-		return text;
 	}
 }

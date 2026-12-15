@@ -49,8 +49,9 @@ export class IncomingPictures {
 		const { plugin } = this;
 		const note = info.file;
 		const marker = `%%adding ${countPictures(files.length)} ${Date.now()}-${this.next++}%%`;
+		// What the paste replaces stays in the note until there is something to replace it with.
 		const selected = editor.getSelection();
-		editor.replaceSelection(marker);
+		editor.replaceSelection(selected + marker);
 		const sourcePath = note?.path ?? "";
 		const embeds: string[] = [];
 		const problems: string[] = [];
@@ -72,11 +73,19 @@ export class IncomingPictures {
 			}
 		}
 		if (problems.length) void plugin.announce(problems.join("\n"));
-		// When nothing could be saved, whatever the paste would have replaced comes back.
-		const text = embeds.length ? embeds.join("\n") : selected;
-		const start = editor.getValue().indexOf(marker);
-		if (start >= 0) editor.replaceRange(text, editor.offsetToPos(start), editor.offsetToPos(start + marker.length));
-		else if (note) await plugin.app.vault.process(note, (content) => content.replace(marker, () => text));
+		const text = embeds.join("\n");
+		const place = (content: string) => {
+			const at = content.indexOf(marker);
+			const from = embeds.length && content.slice(0, at).endsWith(selected) ? at - selected.length : at;
+			return at < 0 ? null : { from, to: at + marker.length };
+		};
+		const found = place(editor.getValue());
+		if (found) editor.replaceRange(text, editor.offsetToPos(found.from), editor.offsetToPos(found.to));
+		else if (note)
+			await vault.process(note, (content) => {
+				const { from, to } = place(content) ?? { from: 0, to: 0 };
+				return to ? content.slice(0, from) + text + content.slice(to) : content;
+			});
 	}
 }
 

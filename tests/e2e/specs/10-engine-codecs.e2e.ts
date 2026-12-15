@@ -471,6 +471,65 @@ describe("Camera details", () => {
 		expect(result).toEqual([false, false, true, false, true]);
 	});
 
+	it("reaches pictures inside a drawing that names its elements with a prefix, and says when details stay", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = `data:image/jpeg;base64,${base64}`;
+				const drawing = (body: string) =>
+					new TextEncoder().encode(
+						'<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 100 160"><!-- padding to take out -->' +
+							body +
+							"</svg>",
+					).buffer;
+				const image = await engine.optimize(
+					drawing(`<s:image width="100" height="160" href="${photo}"/>`),
+					"a",
+					{ ...recipe, minSavingPercent: 0 },
+				);
+				const style = await engine.optimize(
+					drawing(
+						`<s:style>.a{fill:red;background:url(${photo})}</s:style><s:rect class="a" width="9" height="9"/>`,
+					),
+					"a",
+					{ ...recipe, minSavingPercent: 0 },
+				);
+				return [image, style].map((out) => out.status === "optimized" && out.after.hasMetadata);
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual([false, true]);
+	});
+
+	it("leaves a photo that holds a second picture whole when nothing may be lost", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const index = [255, 226, 0, 14, 77, 80, 70, 0, 73, 73, 42, 0, 8, 0, 0, 0];
+				const pair = await new Blob([
+					photo.slice(0, 2),
+					new Uint8Array(index),
+					photo.slice(2),
+					photo,
+				]).arrayBuffer();
+				const whole = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "lossless" });
+				const shrunk = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "same-type" });
+				return [
+					whole.status === "unchanged" && whole.reason,
+					whole.before.hasMetadata,
+					shrunk.status === "optimized" && shrunk.after.hasMetadata,
+				];
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual(["unsupported-for-method", true, false]);
+	});
+
 	it("leaves pictures with finer colour steps alone when every pixel must stay", async () => {
 		const result = await browser.executeObsidian(async ({ app }, recipe) => {
 			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins

@@ -1,7 +1,7 @@
 import { Names, namePattern } from "../../src/vault/names";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { links, retarget } from "../../src/vault/links";
+import { links, retarget, written } from "../../src/vault/links";
 
 test("link spans exclude prose, caption, size, title, angle brackets and subpath", () => {
 	const text = `---
@@ -95,4 +95,28 @@ test("single-quoted properties escape apostrophes in plain and wiki targets", ()
 		links(text.replaceAll("start.png", "Sam''s lake.png")).map((link) => link.target),
 		["Sam's lake.png", "Sam's lake.png"],
 	);
+});
+
+test("captions may hold brackets of any depth, and only pictures from the web count as web pictures", () => {
+	const text = [
+		"~~~ad-note",
+		"![deep [inner [nested]] caption](lesson.png)",
+		"~~~",
+		"![a [b [c]]](https://example.org/one) [a [b]](https://example.org/two) \\](skip.png)",
+	].join("\n");
+	assert.deepEqual(
+		links(text).map((l) => l.raw),
+		["lesson.png", "https://example.org/one"],
+	);
+});
+
+test("plain properties gain quotes only when the new name needs them", () => {
+	const [link] = links("---\ncover: start.png\n---\n");
+	const names = ["lake.png", "Sam's lake.png", "@home.png", "a: b.png", "x, y.png", "- dash.png"];
+	assert.deepEqual(
+		names.map((name) => written(link!, name)),
+		["lake.png", "Sam's lake.png", '"@home.png"', '"a: b.png"', '"x, y.png"', '"- dash.png"'],
+	);
+	const [quoted] = links('---\ncover: "start.png"\n---\n');
+	assert.equal(written(quoted!, "@home.png"), "@home.png");
 });

@@ -306,6 +306,33 @@ describe("picture display", () => {
 		});
 		expect(result).toEqual([132, "Board.canvas"]);
 	});
+	it("knows which picture is meant when a name holds a percent sign", async () => {
+		const names = await browser.executeObsidian(async ({ app }) => {
+			const { plugins } = (app as unknown as Host).plugins;
+			const svg = (width: number) =>
+				'<svg xmlns="http://www.w3.org/2000/svg" width="' +
+				width +
+				'" height="40"><rect width="9" height="9"/></svg>';
+			await app.vault.create("odd%20name.svg", svg(100));
+			await app.vault.create("odd name.svg", svg(200));
+			await app.vault.create("plain name.svg", svg(50));
+			const note = await app.vault.create(
+				"Odd.md",
+				"![[odd%20name.svg]]\n\n![[odd name.svg]]\n\n![](plain%20name.svg)",
+			);
+			const leaf = app.workspace.getLeaf(true);
+			await leaf.openFile(note, { state: { mode: "preview" } });
+			const find = () => [
+				...leaf.view.containerEl.querySelectorAll(".markdown-reading-view .internal-embed img"),
+			];
+			for (let n = 0; n < 100 && find().length < 3; n++) await new Promise((r) => window.setTimeout(r, 50));
+			const found = find().map((el) => plugins["image-station"].display.findPicture(el)?.file?.name);
+			leaf.detach();
+			return found;
+		});
+		expect(names).toEqual(["odd%20name.svg", "odd name.svg", "plain name.svg"]);
+	});
+
 	it("tells pictures a folder setting changes from those with a closer size", async () => {
 		const result = await browser.executeObsidian(async ({ app }) => {
 			const { plugins } = (app as unknown as Host).plugins;
@@ -333,7 +360,8 @@ describe("picture display", () => {
 				"![[plain.svg]] ![[sized.svg|300]] ![[both.svg|20%]] ![[deep.svg]] ![[far.svg]]",
 			);
 			await app.vault.create("Reach/Set.md", "---\nimage-size: 40%\n---\n![[plain.svg]]");
-			await app.vault.create("Reach/Last.md", "![[both.svg|Both]]");
+			await app.vault.create("Away/poster.svg", svg);
+			await app.vault.create("Reach/Last.md", "![[both.svg|Both]] See [[poster.svg]] for more");
 			await indexed;
 			const base = { enabled: true, recursive: true, reach: "stored", fit: "limit" } as const;
 			const size = { height: { value: 50, unit: "vh" } } as const;

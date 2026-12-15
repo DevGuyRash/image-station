@@ -22,7 +22,7 @@ export async function reachOf(
 	for (const note of vault.getMarkdownFiles()) {
 		if (!stored && !inFolder(note.path, rule.folder, rule.recursive)) continue;
 		const scope = stored ?? new Set(await library.picturesIn(note));
-		const { embeds = [], frontmatter } = metadataCache.getFileCache(note) ?? {};
+		const { embeds = [], links = [], frontmatter } = metadataCache.getFileCache(note) ?? {};
 		const front = noteSize(frontmatter?.["image-size"]);
 		const seen = new Set<TFile>();
 		for (const { link, displayText } of embeds) {
@@ -31,6 +31,11 @@ export async function reachOf(
 			seen.add(file);
 			const { size } = parseParts((displayText ?? "").split(/\\?\|/));
 			judge(file, note, { ...front, ...size });
+		}
+		// A link to open a picture does not show it.
+		for (const { link } of links) {
+			const file = metadataCache.getFirstLinkpathDest(getLinkpath(link), note.path);
+			if (file) seen.add(file);
 		}
 		// Pictures in code blocks and properties carry no size that Obsidian knows about.
 		if (!stored) for (const file of scope) if (!seen.has(file)) judge(file, note, front);

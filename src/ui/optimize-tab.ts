@@ -7,7 +7,7 @@ import { picturesFrom } from "./drops";
 import { countNotes, countPictures, describeChange, errorText, formatBytes } from "./format";
 import { renderRecipe } from "./recipe-panel";
 import { CompareStage } from "./stage";
-import { whyUnchanged } from "../words";
+import { detailsLeft, whyUnchanged } from "../words";
 import { createThumb, pictureUrl } from "./thumb";
 
 interface Row {
@@ -331,7 +331,7 @@ export class OptimizeTab extends Component {
 		const { station, settings } = this.plugin;
 		this.actions.empty();
 		const running = station.busy;
-		const label = running ? "Stop" : `Optimize ${countPictures(station.count)}`;
+		const label = running ? "Stop and keep the finished ones" : `Optimize ${countPictures(station.count)}`;
 		const run = this.actions.createEl("button", {
 			cls: running ? "" : "mod-cta",
 			text: station.count || running ? label : "Optimize",
@@ -442,7 +442,8 @@ export class OptimizeTab extends Component {
 			outcome.technique,
 			scaled ? `scaled to ${outcome.after.width} × ${outcome.after.height} pixels` : "",
 		];
-		this.verdict.createSpan({ text: facts.filter(Boolean).join(", ") });
+		const warning = detailsLeft(outcome.after, this.plugin.station.recipe);
+		this.verdict.createSpan({ text: facts.filter(Boolean).join(", ") + (warning && `. ${warning}`) });
 	}
 
 	private async showResult(item: JobItem): Promise<void> {

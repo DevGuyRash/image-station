@@ -1,6 +1,6 @@
 import type { Recipe, Run, RunItem } from "../contracts";
 import type { Note } from "./library";
-import { retarget, type Link } from "./links";
+import { relativePath, retarget, targetOf, written, type Link } from "./links";
 
 export interface Change {
 	from: string | null;
@@ -30,6 +30,8 @@ export interface Entry extends RunItem {
 	marks: Mark[];
 	added: boolean;
 	replacement?: boolean;
+	/** An optimized copy that can be made again, leaving because its original came back. */
+	remade?: boolean;
 	dates?: { mtime: number; ctime: number };
 }
 export interface RecordRun extends Run {
@@ -54,7 +56,7 @@ export function unsupportedLink(note: string, path: string) {
 export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], paths: string[], partial = false) {
 	const moved = new Map<string, number>(),
 		web = new Map<string, number>(),
-		recover = new Map<string, Mark[]>();
+		recover = new Map<string, { mark: Mark; to: string }[]>();
 	const final = new Set(paths);
 	const introduced = new Set<string>();
 	for (const [i, c] of changes.entries()) {
@@ -63,33 +65,48 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 			final.delete(c.from);
 		}
 		if (c.to && c.to.toLowerCase() !== c.from?.toLowerCase() && !final.has(c.to))
-			introduced.add(c.to.split("/").pop()!.toLowerCase());
+			introduced.add(c.to.toLowerCase());
 		if (c.source) web.set(c.source.note + "\n" + c.source.url, i);
-		if (c.undo && !c.from)
+		if (c.undo && !c.from && c.to)
 			for (const mark of c.undo.marks) {
 				const group = recover.get(mark.note) ?? [];
-				group.push(mark);
+				group.push({ mark, to: c.to });
 				recover.set(mark.note, group);
 			}
 	}
 	for (const c of changes) if (c.to) final.add(c.to);
-	const counts = new Map<string, number>();
+	const byName = new Map<string, string[]>();
 	for (const path of final) {
 		const name = path.split("/").pop()!.toLowerCase();
-		counts.set(name, (counts.get(name) ?? 0) + 1);
+		byName.set(name, [...(byName.get(name) ?? []), path.toLowerCase()]);
 	}
+	/** Every picture a target without a fixed start could mean, since part of a path is enough for Obsidian. */
+	const meanings = (target: string) => {
+		const wanted = target.toLowerCase();
+		const named = byName.get(wanted.split("/").pop()!) ?? [];
+		return named.filter((path) => path === wanted || path.endsWith("/" + wanted));
+	};
+	/** Whether a link spelled the old way would lead to this picture, and to no other. */
+	const leadsTo = (mark: Mark, link: Link, path: string) => {
+		const target = targetOf(mark.raw, mark.kind ?? link.kind, link.quote);
+		if (target.startsWith("/") || link.kind === "canvas") return target.replace(/^\//, "") === path;
+		if (/^\.\.?\//.test(target)) return relativePath(mark.note, target) === path;
+		const found = meanings(target);
+		return found.length === 1 && found[0] === path.toLowerCase();
+	};
 	const patches: Patch[] = [];
 	for (const { file, text, refs, unknown } of notes) {
 		for (const path of unknown.keys()) if (moved.has(path)) throw new Error(unsupportedLink(file.path, path));
 		const edits: Replacement[] = [];
 		const special = new Map<number, string>();
 		const provenance = new Map<number, Mark>();
-		for (const mark of recover.get(file.path) ?? []) {
+		for (const { mark, to } of recover.get(file.path) ?? []) {
 			const matches = refs.flatMap((ref, i) => (ref.raw === mark.written ? [i] : []));
 			if (matches.length && matches.length !== mark.total)
 				throw new Error("Links in " + file.path + " have changed. Check the duplicate links before restoring.");
 			const idx = matches[mark.ordinal];
-			if (idx !== undefined) special.set(idx, mark.raw);
+			const link = refs[idx ?? -1];
+			if (link) special.set(idx!, leadsTo(mark, link, to) ? mark.raw : retarget(link, file.path, to, false));
 		}
 		for (const [index, link] of refs.entries()) {
 			const id = link.web ? web.get(file.path + "\n" + link.raw) : link.path ? moved.get(link.path) : undefined;
@@ -99,12 +116,12 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 				const matches = c.undo?.marks.filter((m) => m.note === file.path && m.written === link.raw) ?? [];
 				const rank = matches.length ? refs.slice(0, index).filter((r) => r.raw === link.raw).length : 0;
 				const mark = matches.find((m) => m.ordinal === rank && (!m.kind || m.kind === link.kind));
-				const unique = !!c.to && counts.get(c.to.split("/").pop()!.toLowerCase()) === 1;
+				const unique = !!c.to && meanings(c.to.split("/").pop()!).length === 1;
 				if (mark && !c.to && refs.filter((r) => r.raw === link.raw).length !== mark.total)
 					throw new Error(file.path + " has new links to this picture.");
 				if (!c.to && !mark) throw new Error(file.path + " still links to this picture. Remove the link first.");
 				next =
-					(mark && (!c.to || unique || mark.raw.includes("/")) ? mark.raw : undefined) ??
+					(mark && (!c.to || leadsTo(mark, link, c.to)) ? mark.raw : undefined) ??
 					(c.to
 						? retarget(link, file.path, c.to, unique && !(c.merge && link.target === c.to.split("/").pop()))
 						: undefined);
@@ -121,18 +138,19 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 					provenance.set(index, origin);
 				}
 			} else if (
+				introduced.size &&
 				next === undefined &&
 				link.path &&
-				!link.target.includes("/") &&
-				counts.get(link.target.toLowerCase())! > 1 &&
-				introduced.has(link.target.toLowerCase())
+				link.kind !== "canvas" &&
+				!/^\.{0,2}\//.test(link.target) &&
+				meanings(link.target).some((path) => introduced.has(path) && path !== link.path!.toLowerCase())
 			) {
 				// A new namesake can steal an existing short link.
 				next = retarget(link, file.path, link.path, false);
 			}
 			if (next !== undefined && next !== link.raw) {
-				const written = file.extension === "canvas" ? JSON.stringify(next).slice(1, -1) : next;
-				edits.push({ from: link.from, to: link.to, text: written });
+				const spelled = file.extension === "canvas" ? JSON.stringify(next).slice(1, -1) : written(link, next);
+				edits.push({ from: link.from, to: link.to, text: spelled });
 			}
 		}
 		if (edits.length) {
@@ -140,10 +158,10 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 			const occurrences = new Map<string, number>();
 			for (const [index, ref] of refs.entries()) {
 				const mark = provenance.get(index);
-				const written = mark?.written ?? ref.raw;
-				const rank = occurrences.get(written) ?? 0;
+				const raw = mark?.written ?? ref.raw;
+				const rank = occurrences.get(raw) ?? 0;
 				if (mark) mark.ordinal = rank;
-				occurrences.set(written, rank + 1);
+				occurrences.set(raw, rank + 1);
 			}
 			for (const mark of provenance.values()) mark.total = occurrences.get(mark.written)!;
 			let after = "",

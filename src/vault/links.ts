@@ -6,7 +6,8 @@ export interface Link {
 	target: string;
 	kind: "wiki" | "markdown" | "angle" | "html" | "property" | "canvas";
 	web: boolean;
-	singleQuoted?: boolean;
+	/** How a value in a note's properties is quoted; empty when it is not. Undefined outside properties. */
+	quote?: "'" | '"' | "";
 }
 export function decode(raw: string) {
 	try {
@@ -16,16 +17,29 @@ export function decode(raw: string) {
 	}
 }
 
+/** The path a link names, from the way it is written. */
+export function targetOf(raw: string, kind: Link["kind"], quote?: Link["quote"]) {
+	if (quote === "'") return raw.replaceAll("''", "'");
+	return kind === "wiki" || kind === "canvas" ? raw : decode(raw.replace(/\\([() ])/g, "$1"));
+}
+
+/** Whether the `]` at `end` closes a picture. Captions may hold brackets of their own, however deep. */
+function isEmbed(text: string, end: number) {
+	let depth = 0;
+	for (let i = end; i >= 0 && end - i < 4096; i--) {
+		if (text[i - 1] === "\\") continue;
+		if (text[i] === "]") depth++;
+		if (text[i] === "[" && --depth === 0) return text[i - 1] === "!";
+	}
+	return false;
+}
+
 // Work in source offsets. Rendering Markdown would discard fences, reference definitions and spelling.
 export function links(text: string, canvas = false): Link[] {
 	const found: Link[] = [];
-	function add(start: number, value: string, kind: Link["kind"], embed = false, singleQuoted = false) {
+	function add(start: number, value: string, kind: Link["kind"], embed = false, quote?: Link["quote"]) {
 		const raw = value.split("#")[0]!.trim();
-		const target = singleQuoted
-			? raw.replaceAll("''", "'")
-			: kind === "wiki"
-				? raw
-				: decode(raw.replace(/\\([() ])/g, "$1"));
+		const target = targetOf(raw, kind, quote);
 		const web = /^https?:\/\//i.test(target);
 		if (
 			!raw ||
@@ -38,7 +52,7 @@ export function links(text: string, canvas = false): Link[] {
 		)
 			return;
 		const from = start + value.indexOf(raw);
-		found.push({ from, to: from + raw.length, raw, target: web ? raw : target, kind, web, singleQuoted });
+		found.push({ from, to: from + raw.length, raw, target: web ? raw : target, kind, web, quote });
 	}
 	if (canvas) {
 		for (const m of text.matchAll(/"(file|text)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
@@ -66,15 +80,15 @@ export function links(text: string, canvas = false): Link[] {
 			m[1]!.replace(/\\$/, ""),
 			"wiki",
 			m[0].startsWith("!"),
-			header?.index === 0 && m.index < header[0].length && text[m.index - 1] === "'",
+			header?.index === 0 && m.index < header[0].length && text[m.index - 1] === "'" ? "'" : undefined,
 		);
-	for (const m of text.matchAll(
-		/(!?)\[(?:\\.|[^\\[\]]|\[(?:\\.|[^\\[\]])*\](?!\())*\]\(\s*|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*/gm,
-	)) {
-		const start = m.index + m[0].length;
+	for (const m of text.matchAll(/\]\(\s*|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*/gm)) {
+		const start = m.index + m[0].length,
+			embed = m[0][0] !== "]" || isEmbed(text, m.index);
+		if (text[m.index - 1] === "\\") continue;
 		if (text[start] === "<") {
 			const end = text.indexOf(">", start + 1);
-			if (end > start) add(start + 1, text.slice(start + 1, end), "angle", !!m[1] || m[1] === undefined);
+			if (end > start) add(start + 1, text.slice(start + 1, end), "angle", embed);
 		} else {
 			let end = start,
 				depth = 0;
@@ -87,7 +101,7 @@ export function links(text: string, canvas = false): Link[] {
 				if (c === "(") depth++;
 				if ((c === ")" && depth-- === 0) || /\s/.test(c!)) break;
 			}
-			add(start, text.slice(start, end), "markdown", !!m[1] || m[1] === undefined);
+			add(start, text.slice(start, end), "markdown", embed);
 		}
 	}
 	for (const tag of text.matchAll(/<[a-z][\w:-]*\s+(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
@@ -108,7 +122,13 @@ export function links(text: string, canvas = false): Link[] {
 			for (const part of value.matchAll(/(?:^\s*\[?\s*|,\s*)(?:"([^"]+)"|'((?:[^']|'')+)'|([^,\]\n]+))/g)) {
 				const raw = (part[1] ?? part[2] ?? part[3]!).split(/\s+#/)[0]!;
 				if (!raw.includes("[") && !raw.includes("]"))
-					add(start + part.index + part[0].indexOf(raw), raw, "property", true, part[2] !== undefined);
+					add(
+						start + part.index + part[0].indexOf(raw),
+						raw,
+						"property",
+						true,
+						part[1] ? '"' : part[2] ? "'" : "",
+					);
 			}
 		}
 	}
@@ -154,7 +174,7 @@ export function retarget(link: Link, source: string, path: string, unique: boole
 		next = (parts.length ? "../".repeat(parts.length) : "./") + dest.join("/");
 	} else if (old.startsWith("/")) next = "/" + path;
 	else if (unique && !old.includes("/") && link.kind !== "canvas") next = path.split("/").pop()!;
-	if (link.singleQuoted) return next.replaceAll("'", "''");
+	if (link.quote === "'") return next.replaceAll("'", "''");
 	if (link.kind === "wiki" || link.kind === "canvas") return next;
 	if (
 		link.kind === "markdown" ||
@@ -169,4 +189,11 @@ export function retarget(link: Link, source: string, path: string, unique: boole
 			.join("/");
 	}
 	return next;
+}
+
+/** Adds the quotes a name needs to stay plain text among a note's properties. */
+export function written(link: Link, raw: string) {
+	const special = /^[\s\-?:&*!|>'"%@`#]|[,[\]{}]|:\s|\s#|:$/;
+	if (link.quote !== "" || !special.test(raw)) return raw;
+	return /["\\]/.test(raw) ? "'" + raw + "'" : '"' + raw + '"';
 }

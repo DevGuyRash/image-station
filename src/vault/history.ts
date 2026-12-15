@@ -197,7 +197,7 @@ export class Ledger implements History {
 							new Notice(message(e) + " Image Station is putting the picture back.");
 						}
 					}
-					if (!records.some((r) => r.id === journal.run.id)) await this.rollback(journal, path);
+					if (!records.some((r) => r.id === journal.run.id)) await this.rollback(journal, path, true);
 					else {
 						await this.clearReplacements(journal.run);
 						await this.disk.remove(path);
@@ -262,15 +262,24 @@ export class Ledger implements History {
 	}
 	forget(path: string) {
 		return this.exclusive(async () => {
-			// Walk back through renames, conversions and undone runs, since each may hold the same picture.
+			const { bytes } = await this.read(path);
+			const now = await hash(bytes);
+			// Follow the contents back, because another picture may have had this name before.
+			const names = new Set([path]),
+				versions = new Set<string>();
+			let version: string | undefined = now;
+			for (const run of this.records) {
+				const item = run.items.find((i) => i.currentPath && names.has(i.currentPath) && i.after === version);
+				if (!item || (run.action === "merge" && !run.undoOf)) continue;
+				names.add(item.originalPath);
+				version = item.before;
+				if (!version) break;
+				versions.add(version);
+			}
+			versions.delete(now);
+			// A rename or a duplicate elsewhere can hold the same version.
 			for (const run of this.records)
-				for (const item of run.items)
-					if (item.currentPath === path) {
-						await this.drop(run, item);
-						if (run.action === "merge") continue;
-						path = item.originalPath;
-						break;
-					}
+				for (const item of run.items) if (versions.has(item.before ?? item.after!)) await this.drop(run, item);
 			this.notify();
 		});
 	}
@@ -382,11 +391,12 @@ export class Ledger implements History {
 			this.internalMoves.delete(file);
 		}
 	}
-	private async rollback({ run, patches }: Journal, journalPath = pending) {
+	/** `recovering` after a restart, when whoever was adding a picture is no longer there to save it another way. */
+	private async rollback({ run, patches }: Journal, journalPath = pending, recovering = false) {
 		const old = new Set(run.items.filter((i) => !i.added).map((i) => i.originalPath));
 		for (const item of run.items) {
 			if (item.added) {
-				if (!run.undoOf && run.action === "add" && item.before) {
+				if (recovering && !run.undoOf && run.action === "add") {
 					const data = await this.get(run.id, item);
 					if (data) await this.copyAside(item.originalPath, data);
 				}
@@ -539,6 +549,7 @@ export class Ledger implements History {
 					originalPath: c.from ?? c.incoming?.path ?? c.to!,
 					currentPath: c.to,
 					added: !c.from,
+					remade: !!c.undo?.recipe && c.to !== null ? true : undefined,
 					dates: dates && { mtime: dates.mtime, ctime: dates.ctime },
 					before: c.from || c.incoming ? (c.before ?? (await hash(data))) : undefined,
 					after: c.to ? (c.after ?? (await hash(bytes ?? data))) : undefined,
@@ -614,7 +625,7 @@ export class Ledger implements History {
 		const { file } = await this.read(path, item.before);
 		if (this.stopped) throw new Error("Image Station has stopped.");
 		// A rename or a merged duplicate leaves the same picture behind, so there is nothing to keep.
-		if (run.keptUntil === run.startedAt && item.before !== item.after) {
+		if (run.keptUntil === run.startedAt && item.before !== item.after && !item.remade) {
 			await this.trash(file, item.before!);
 		} else {
 			const temp = staged(run, item);
@@ -698,6 +709,18 @@ export class Ledger implements History {
 		};
 		return { occupied, leaving, stillUnlinked };
 	}
+	/** Where a merged picture's links are now that other pictures of the same merge have taken theirs back. */
+	private remaining(run: RecordRun, item: Entry) {
+		const back = run.items.filter((other) => other.restored).flatMap((other) => other.marks);
+		return item.marks.map((mark) => {
+			const left = back.filter((other) => other.note === mark.note && other.written === mark.written);
+			return {
+				...mark,
+				total: mark.total - left.length,
+				ordinal: mark.ordinal - left.filter((other) => other.ordinal < mark.ordinal).length,
+			};
+		});
+	}
 	restore(id: string, ids?: string[]): Promise<RestoreResult> {
 		return this.exclusive(async () => {
 			const run = this.records.find((r) => r.id === id && !r.undoOf);
@@ -716,7 +739,7 @@ export class Ledger implements History {
 						bytes: new Blob([data]),
 						before: item.after,
 						technique: "Restored",
-						undo: item,
+						undo: { ...item, marks: run.action === "merge" ? this.remaining(run, item) : item.marks },
 					});
 				} catch (e) {
 					result.skipped.push({ path: item.originalPath, reason: message(e) });

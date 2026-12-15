@@ -14,6 +14,8 @@ export interface Header {
 	camera?: boolean;
 	/** More than 8 bits per channel, which decoding rounds. */
 	deep?: boolean;
+	/** Holds more than the one picture that decoding returns, such as a stereo pair, a motion clip or more pages. */
+	extra?: boolean;
 	exif?: Bytes;
 	xmp?: Bytes;
 	compressedXMP?: boolean;
@@ -120,6 +122,7 @@ export function header(b: Bytes): Header {
 				h.height = v.getUint16(i + 3);
 				h.width = v.getUint16(i + 5);
 			}
+			if (marker === 226 && s(i + 2, 4) === "MPF\0") h.extra = true;
 			if (marker === 226 && s(i + 2, 12) === "ICC_PROFILE\0") h.profile = true;
 			// Photoshop resources, where 8BIM 0x0404 holds the caption, city and photographer.
 			if (marker === 237 && s(i + 2, length - 2).includes("8BIM\x04\x04")) h.camera = true;
@@ -131,6 +134,8 @@ export function header(b: Bytes): Header {
 		}
 		while (i < b.length - 1 && (b[i] !== 255 || b[i + 1] !== 217)) i++;
 		requireValid(i < b.length - 1 && h.width);
+		// Some cameras pad the end with a few bytes.
+		if (b.length - i > 1024) h.extra = true;
 	} else if (s(0, 4) === "RIFF" && s(8, 4) === "WEBP") {
 		h.kind = "webp";
 		requireValid(v.getUint32(4, true) + 8 <= b.length);

@@ -57,7 +57,7 @@ async function optimize(
 ): Promise<OptimizeOutcome> {
 	const result = await shrink(bytes, h, source, before, r, mobile);
 	if (result.status === "optimized" || r.keepMetadata || !before.hasMetadata) return result;
-	const bare = withoutDetails(bytes, h);
+	const bare = r.method === "lossless" && h.extra ? null : withoutDetails(bytes, h);
 	return bare ? changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed") : result;
 }
 async function shrink(
@@ -80,7 +80,7 @@ async function shrink(
 	}
 	if (r.method === "same-type" && !["webp", "png", "jpeg", "avif"].includes(h.kind))
 		return unchanged(before, "unsupported-for-method");
-	if (r.method === "lossless" && h.deep) return unchanged(before, "unsupported-for-method");
+	if (r.method === "lossless" && (h.deep || h.extra)) return unchanged(before, "unsupported-for-method");
 	if (r.keepMetadata) await unpackXMP(h);
 	if (r.keepMetadata && h.kind === "tiff" && h.camera) h.exif = cameraDetails(bytes);
 	const pixels = await scale(source, r.maxEdge);

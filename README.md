@@ -65,6 +65,7 @@ Everything runs on your device. There is no account, tracking or advertising. Ou
 
 - Very large pictures are left alone: over 64 MB or 24 megapixels on a computer, and 24 MB or 8 megapixels on a phone.
 - Animated GIFs become animated WebP. Other animations are kept as they are.
+- A photo file can hold more than you see, such as a motion clip or a second angle. Only the picture you see survives being made smaller. **Keep every pixel** leaves such files whole.
 - Links inside encrypted notes cannot be seen or updated.
 - Tested on Linux with Obsidian 1.13.4 and 1.15.1, and with Obsidian's phone layout emulated. It has not been tested on a real phone.
 

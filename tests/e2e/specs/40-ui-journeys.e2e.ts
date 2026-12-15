@@ -337,6 +337,33 @@ describe("the station", () => {
 		expect(added).not.toMatch(/\.png$/);
 	});
 
+	it("replaces the selected words with a pasted picture", async () => {
+		await withPlugin(async (plugin) => {
+			plugin.settings.optimizeOnAdd = true;
+			await plugin.saveSettings();
+		});
+		await createNote("Diary.md", "before words to replace after\n");
+		await openNote("Diary.md", "source");
+		const during = await browser.executeObsidian(async ({ app }) => {
+			const editor = app.workspace.activeEditor!.editor!;
+			editor.setSelection({ line: 0, ch: 7 }, { line: 0, ch: 23 });
+			const transfer = new DataTransfer();
+			const canvas = new OffscreenCanvas(60, 40);
+			canvas.getContext("2d")!.fillRect(0, 0, 60, 40);
+			transfer.items.add(new File([await canvas.convertToBlob()], "image.png", { type: "image/png" }));
+			activeDocument
+				.querySelector(".workspace-leaf.mod-active .cm-content")!
+				.dispatchEvent(
+					new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }),
+				);
+			return editor.getValue();
+		});
+		expect(during).toMatch(/^before words to replace%%adding 1 picture .*%% after\n$/);
+		const text = () => browser.executeObsidian(({ app }) => app.workspace.activeEditor!.editor!.getValue());
+		await browser.waitUntil(async () => !(await text()).includes("%%adding"));
+		expect(await text()).toMatch(/^before !\[\[Pasted image \d{14}\.\w+\]\] after\n$/);
+	});
+
 	it("gives back the selected words when a pasted picture cannot be saved", async () => {
 		await withPlugin(async (plugin) => {
 			plugin.settings.optimizeOnAdd = true;

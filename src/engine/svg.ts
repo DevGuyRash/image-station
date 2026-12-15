@@ -98,7 +98,7 @@ export async function shrinkSVG(
 	);
 	const parts: string[] = [];
 	let offset = 0;
-	const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<image\b[^>]*>/gi;
+	const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(?:\w+:)?image\b[^>]*>/gi;
 	for (const match of gentle.matchAll(tokens)) {
 		const tag = match[0];
 		if (tag.startsWith("<!")) continue;

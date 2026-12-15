@@ -116,6 +116,10 @@ export const shownPicture = (): ReturnType<typeof $> =>
 export async function openPictureMenu(picture: ReturnType<typeof $>): Promise<void> {
 	const phone = await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isPhone);
 	if (!phone) {
+		// Messages sit on top until they are clicked away or time out.
+		await browser.execute(() =>
+			document.querySelectorAll<HTMLElement>(".notice").forEach((notice) => notice.click()),
+		);
 		// A picture that just loaded may still be taking its size.
 		await standStill(picture);
 		return picture.click({ button: "right" });

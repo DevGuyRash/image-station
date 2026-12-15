@@ -1,5 +1,6 @@
 import { MarkdownView, getLinkpath, type Plugin, type TFile } from "obsidian";
 import type { Display, Library, SettingsSource, PictureSize, SizeExplanation } from "../contracts";
+import { decode } from "../vault/links";
 import { reachOf } from "./reach";
 import { edit, type Section } from "./edit";
 import { paint, clear, writtenAlt } from "./paint";
@@ -63,13 +64,17 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 		return file;
 	}
 
+	/** A percent sign can be part of a file's name, so the target counts as written before it counts as encoded. */
+	function fileOf(src: string, note: TFile | null): TFile | null {
+		if (!src || /^(?:https?:|data:|blob:|app:)/i.test(src)) return null;
+		const find = (target: string) => cache.getFirstLinkpathDest(getLinkpath(target), note?.path ?? "");
+		return find(src) ?? find(decode(src));
+	}
+
 	function resolve(media: HTMLElement, note: TFile | null) {
 		const el = container(media);
 		const src = el.getAttribute("src") ?? media.getAttribute("src") ?? "";
-		const file =
-			src && !/^(?:https?:|data:|blob:|app:)/i.test(src)
-				? cache.getFirstLinkpathDest(getLinkpath(src), note?.path ?? "")
-				: null;
+		const file = fileOf(src, note);
 		const alt = writtenAlt(el) ?? writtenAlt(media) ?? "";
 		const { size: link, kept } = parseParts(alt.split(/\\?\|/));
 		const text = kept.join("|").trim();
@@ -99,6 +104,7 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 		const native = width > 0 && (!link.height || height > 0);
 		const applied = preview ? { align, ...preview } : native ? (align ? { align } : {}) : size;
 		return {
+			file,
 			explanation,
 			applied,
 			caption,
@@ -205,7 +211,7 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 			const el = (target as HTMLElement).closest<HTMLElement>(embeds + ",figure," + selector);
 			const media = el && mediaOf(el);
 			const note = media && noteOf(media);
-			return media && note ? { element: container(media), note } : null;
+			return media && note ? { element: container(media), note, file: resolve(media, note).file } : null;
 		},
 		async setLinkSize(link, size) {
 			const media = mediaOf(link.element);
