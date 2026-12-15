@@ -6,7 +6,9 @@ import {
 	createPicture,
 	digest,
 	menuItems,
+	openEditor,
 	openNote,
+	openPictureMenu,
 	openTab,
 	paths,
 	press,
@@ -121,7 +123,7 @@ describe("the station", () => {
 		const picture = shownPicture();
 		await picture.waitForDisplayed();
 		const quarter = (await picture.getSize("width")) / 4;
-		await picture.click({ button: "right" });
+		await openPictureMenu(picture);
 		await chooseMenuItem("Picture size");
 		await $(".ims-popover").waitForDisplayed();
 		await press("Small", ".ims-popover");
@@ -143,7 +145,7 @@ describe("the station", () => {
 			await openNote("Outer.md", mode);
 			const view = mode === "source" ? ".markdown-source-view" : ".markdown-reading-view";
 			for (const place of [".callout", ".markdown-embed"]) {
-				await $(`.workspace-leaf.mod-active ${view} ${place} img`).click({ button: "right" });
+				await openPictureMenu($(`.workspace-leaf.mod-active ${view} ${place} img`));
 				await $(".menu").waitForDisplayed();
 				expect(await menuItems()).toEqual(expect.arrayContaining(["Picture size", "Edit picture"]));
 				expect(await $(".lightbox").isExisting()).toBe(false);
@@ -159,7 +161,7 @@ describe("the station", () => {
 		const picture = shownPicture();
 		await picture.waitForDisplayed();
 		const before = await picture.getSize("height");
-		await picture.click({ button: "right" });
+		await openPictureMenu(picture);
 		await chooseMenuItem("Picture size");
 		await press("Small", ".ims-popover");
 		await browser.waitUntil(async () => (await picture.getSize("height")) < before);
@@ -227,8 +229,7 @@ describe("the station", () => {
 	it("crops a picture and can undo it", async () => {
 		await createPicture("shot.png", 800, 600);
 		const before = await digest("shot.png");
-		await withPlugin((plugin) => plugin.edit(plugin.app.vault.getFileByPath("shot.png")!));
-		await $(".ims-editor-frame canvas").waitForDisplayed();
+		await openEditor("shot.png");
 		await press("Square", ".ims-editor");
 		await press("Save", ".ims-editor");
 		await $(".ims-editor").waitForExist({ reverse: true, timeout: 30_000 });
@@ -241,8 +242,7 @@ describe("the station", () => {
 
 	it("covers up part of a picture for good", async () => {
 		await createPicture("secret.png", 800, 600);
-		await withPlugin((plugin) => plugin.edit(plugin.app.vault.getFileByPath("secret.png")!));
-		await $(".ims-editor-frame canvas").waitForDisplayed();
+		await openEditor("secret.png");
 		await $('.ims-editor-tools [aria-label="Cover up"]').click();
 		await $('.ims-swatch[aria-label="Black"]').click();
 		const frame = $(".ims-editor-frame");

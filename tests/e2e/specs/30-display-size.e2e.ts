@@ -67,12 +67,14 @@ describe("picture display", () => {
 			const widths = images.map((i) => i.offsetWidth);
 			const nested = p.display.findPicture(images[6]!);
 			const text = root.textContent;
+			// A phone's text column is narrower than some of these sizes, and a picture never leaves it.
+			const room = (index: number) => images[index]!.closest("p")!.clientWidth;
 			const expected = [
-				360,
-				360,
+				Math.min(360, room(0)),
+				Math.min(360, room(1)),
 				Math.round(images[2]!.closest("p")!.clientWidth / 2),
 				Math.round(innerHeight * 0.2),
-				300,
+				Math.min(300, room(4)),
 				80,
 				90,
 			];
@@ -101,7 +103,7 @@ describe("picture display", () => {
 		expect(result.source).toBe("note");
 		expect(result.text).toContain("Tower");
 		expect(result.text).not.toContain("50%");
-		expect(result.restored).toBe(360);
+		expect(result.restored).toBe(result.expected[0]);
 	});
 	it("uses the containing note for shown rules and embedded link edits", async () => {
 		const result = await browser.executeObsidian(async ({ app }) => {
@@ -322,7 +324,8 @@ describe("picture display", () => {
 								'.markdown-reading-view .image-embed[alt^="Picture ' + n + ' "] img',
 							);
 							if (el?.naturalWidth) return [el.offsetWidth, p.display.findPicture(el)?.note.path];
-							await new Promise((r) => setTimeout(r, 50));
+							// The main window is covered by now, which slows its timers down.
+							await new Promise((r) => root.win.setTimeout(r, 50));
 						}
 						throw new Error("Missing picture " + n);
 					}

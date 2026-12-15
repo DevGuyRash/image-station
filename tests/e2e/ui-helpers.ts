@@ -90,7 +90,9 @@ export async function openTab(tab: "optimize" | "library" | "sizes" | "history")
 
 export async function press(text: string, within = "body"): Promise<void> {
 	const button = $(within).$(`.//button[normalize-space()="${text}"]`);
-	await button.waitForClickable({ timeoutMsg: `no button called "${text}"` });
+	await button.waitForDisplayed({ timeoutMsg: `no button called "${text}"` });
+	await standStill(button);
+	await button.waitForClickable({ timeoutMsg: `something covers "${text}"` });
 	await button.click();
 }
 
@@ -110,9 +112,45 @@ export async function openNote(path: string, mode: "preview" | "source" = "previ
 export const shownPicture = (): ReturnType<typeof $> =>
 	$(".workspace-leaf.mod-active .markdown-preview-view .internal-embed img");
 
+/** Right-clicks, or on a phone sends the event Obsidian sends for a long press, which the emulator does not make. */
+export async function openPictureMenu(picture: ReturnType<typeof $>): Promise<void> {
+	const phone = await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isPhone);
+	if (!phone) return picture.click({ button: "right" });
+	await picture.scrollIntoView({ block: "center" });
+	await browser.execute(
+		(element: HTMLElement) => {
+			const { left, top } = element.getBoundingClientRect();
+			const at = { clientX: left + 20, clientY: top + 20, bubbles: true, cancelable: true };
+			element.dispatchEvent(new MouseEvent("contextmenu", at));
+		},
+		await picture.getElement(),
+	);
+}
+
+/** Dialogs and sheets slide in on a phone, and an early click lands elsewhere. */
+async function standStill(element: ReturnType<typeof $>): Promise<void> {
+	let last = Number.NaN;
+	await browser.waitUntil(
+		async () => {
+			const before = last;
+			last = await element.getLocation("y");
+			return last === before;
+		},
+		{ interval: 100 },
+	);
+}
+
+export async function openEditor(path: string): Promise<void> {
+	await withPlugin((plugin, target) => plugin.edit(plugin.app.vault.getFileByPath(target)!), path);
+	const canvas = $(".ims-editor-frame canvas");
+	await canvas.waitForDisplayed();
+	await standStill(canvas);
+}
+
 export async function chooseMenuItem(title: string): Promise<void> {
 	const item = $(`//*[contains(@class,"menu-item-title") and normalize-space()="${title}"]`);
 	await item.waitForDisplayed({ timeoutMsg: `no menu item called "${title}"` });
+	await standStill(item);
 	await item.click();
 }
 

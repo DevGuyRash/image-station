@@ -22,6 +22,7 @@ export class SizePopover extends Component {
 	private sizeTouched = false;
 	private placeTouched = false;
 	private settled = false;
+	private top = 0;
 
 	constructor(
 		private readonly plugin: ImageStation,
@@ -83,14 +84,22 @@ export class SizePopover extends Component {
 		const gap = 12;
 		const beside = picture.right + gap + width < win.innerWidth ? picture.right + gap : picture.left - gap - width;
 		const left = beside >= gap ? beside : win.innerWidth - width - gap;
-		const top = Math.min(Math.max(picture.top, gap), win.innerHeight - height - gap);
-		this.panel.setCssProps({ "--ims-left": `${Math.max(gap, left)}px`, "--ims-top": `${Math.max(gap, top)}px` });
+		this.panel.setCssProps({ "--ims-left": `${Math.max(gap, left)}px` });
+		this.placeTop(Math.max(picture.top, gap), height, win);
+	}
+
+	private placeTop(wanted: number, height: number, win: Window, gap = 12): void {
+		this.top = Math.max(gap, Math.min(wanted, win.innerHeight - height - gap));
+		this.panel.setCssProps({ "--ims-top": `${this.top}px` });
 	}
 
 	private change(size: PictureSize, redraw: boolean): void {
 		this.size = size;
 		this.plugin.display.preview(this.link.element, size);
-		if (redraw) this.render();
+		if (!redraw) return;
+		this.render();
+		// It may have grown past the bottom edge. It stays put otherwise, even when the picture moves.
+		this.placeTop(this.top, this.panel.offsetHeight, this.link.element.win);
 	}
 
 	private render(): void {
@@ -136,7 +145,7 @@ export class SizePopover extends Component {
 			this.change({ ...this.size, align: this.size.align === align ? undefined : align }, true);
 		});
 
-		panel.createDiv({ cls: "ims-row-note", text: this.origin() });
+		if (!this.sizeTouched && !this.placeTouched) panel.createDiv({ cls: "ims-row-note", text: this.origin() });
 		const buttons = panel.createDiv({ cls: "ims-popover-buttons" });
 		if (this.fromLink)
 			buttons
