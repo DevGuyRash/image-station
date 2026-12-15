@@ -1,8 +1,25 @@
-import { Plugin } from "obsidian";
-import type { Display, History, ImageStationSettings, Library, PictureActions, PictureEngine } from "./contracts";
+import { type Menu, Notice, Plugin, TFile } from "obsidian";
+import type {
+	Display,
+	History,
+	ImageStationSettings,
+	Library,
+	PictureActions,
+	PictureEngine,
+	Recipe,
+	SizeRule,
+} from "./contracts";
 import { createDisplay } from "./display/index";
 import { createEngine } from "./engine/index";
-import { DEFAULT_SETTINGS } from "./settings";
+import { DEFAULT_SETTINGS, readSettings } from "./settings";
+import { ViewModal } from "./ui/compare-modal";
+import { openEditor } from "./ui/editor-modal";
+import { countPictures, describeChange, errorText, formatBytes } from "./ui/format";
+import { IncomingPictures } from "./ui/incoming";
+import { PictureMenus } from "./ui/menus";
+import { StationSettingTab } from "./ui/settings-tab";
+import { STATION_VIEW, StationView, type StationTab } from "./ui/station-view";
+import { StationStore } from "./ui/store";
 import { createVaultServices } from "./vault/index";
 
 export default class ImageStation extends Plugin {
@@ -12,9 +29,12 @@ export default class ImageStation extends Plugin {
 	history!: History;
 	actions!: PictureActions;
 	display!: Display;
+	station!: StationStore;
+	private menus!: PictureMenus;
+	private lastNotePath: string | null = null;
 
 	override async onload(): Promise<void> {
-		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<ImageStationSettings> | null) };
+		this.settings = readSettings(await this.loadData());
 		const settings = () => this.settings;
 		this.engine = createEngine();
 		const services = createVaultServices(this, this.engine, settings);
@@ -22,15 +42,205 @@ export default class ImageStation extends Plugin {
 		this.history = services.history;
 		this.actions = services.actions;
 		this.display = createDisplay(this, this.library, settings);
+		this.station = new StationStore(this);
+
+		this.registerView(STATION_VIEW, (leaf) => new StationView(leaf, this));
+		this.addSettingTab(new StationSettingTab(this));
+		this.menus = new PictureMenus(this);
+		new IncomingPictures(this);
+		this.addRibbonIcon("images", "Open Image Station", () => void this.openStation());
+		this.registerCommands();
+		// The station is not a note, so "this note" means the last one that was open.
+		this.registerEvent(
+			this.app.workspace.on("file-open", (file) => {
+				if (file?.extension === "md") this.lastNotePath = file.path;
+			}),
+		);
+		this.app.workspace.onLayoutReady(
+			() => void this.history.prune().catch((error: unknown) => this.announce(errorText(error))),
+		);
 	}
 
 	override onunload(): void {
+		this.station.dispose();
 		this.display.dispose();
 		this.engine.dispose();
+	}
+
+	override async onExternalSettingsChange(): Promise<void> {
+		this.settings = readSettings(await this.loadData());
+		this.display.refresh();
+		this.station.trigger("rules");
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 		this.display.refresh();
+	}
+
+	private registerCommands(): void {
+		this.addCommand({ id: "open", name: "Open", callback: () => void this.openStation() });
+		this.addCommand({
+			id: "browse",
+			name: "Browse all pictures",
+			callback: () => void this.openStation("library"),
+		});
+		this.addCommand({ id: "sizes", name: "Set picture sizes", callback: () => void this.openStation("sizes") });
+		this.addCommand({ id: "history", name: "Show history", callback: () => void this.openStation("history") });
+		this.addCommand({
+			id: "optimize-note",
+			name: "Optimize pictures in this note",
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (file?.extension !== "md") return false;
+				if (!checking) void this.optimizeNote(file);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "optimize-vault",
+			name: "Optimize pictures in the whole vault",
+			callback: () => this.openOptimize(this.library.picturesUnder("", true)),
+		});
+		const onPicture = (id: string, name: string, action: (file: TFile) => void) =>
+			this.addCommand({
+				id,
+				name,
+				checkCallback: (checking) => {
+					const file = this.app.workspace.getActiveFile();
+					if (!file || !this.library.isPicture(file)) return false;
+					if (!checking) action(file);
+					return true;
+				},
+			});
+		onPicture(
+			"optimize-picture",
+			"Optimize this picture",
+			(file) => void this.optimizeNow([file], this.settings.recipe),
+		);
+		onPicture("edit-picture", "Edit this picture", (file) => void this.edit(file));
+		this.addCommand({ id: "undo", name: "Put back the last change", callback: () => void this.undoLast() });
+	}
+
+	// ------------------------------------------------------------ for the interface
+
+	async openStation(tab?: StationTab): Promise<void> {
+		const { workspace } = this.app;
+		const open = workspace.getLeavesOfType(STATION_VIEW)[0];
+		const leaf = open ?? workspace.getLeaf("tab");
+		if (!open || tab) await leaf.setViewState({ type: STATION_VIEW, active: true, state: tab ? { tab } : {} });
+		await workspace.revealLeaf(leaf);
+	}
+
+	openOptimize(files: TFile[]): void {
+		if (this.station.busy) {
+			this.announce("The station is still working on another list. Add these when it is done.");
+			return;
+		}
+		this.station.clear();
+		this.station.addFiles(files);
+		void this.openStation("optimize");
+	}
+
+	async optimizeNote(note: TFile): Promise<void> {
+		const files = await this.library.picturesIn(note);
+		if (files.length) this.openOptimize(files);
+		else this.announce(`There are no pictures in ${note.basename}.`);
+	}
+
+	lastNote(): TFile | null {
+		const active = this.app.workspace.getActiveFile();
+		if (active?.extension === "md") return active;
+		return this.lastNotePath ? this.app.vault.getFileByPath(this.lastNotePath) : null;
+	}
+
+	/** One-click optimizing: no station, just a message with the result and a way back. */
+	async optimizeNow(files: TFile[], recipe: Recipe): Promise<void> {
+		const working = new Notice(
+			files.length === 1 ? `Working on ${files[0]?.name ?? ""}` : `Working on ${countPictures(files.length)}`,
+			0,
+		);
+		try {
+			const { items, runId } = await this.actions.optimize(files, recipe).done;
+			const done = items.filter(({ status }) => status === "done");
+			const first = items[0];
+			if (!done.length) {
+				this.announce(first?.detail ?? "Nothing needed changing.");
+				return;
+			}
+			const before = done.reduce((sum, { sizeBefore }) => sum + sizeBefore, 0);
+			const after = done.reduce((sum, { sizeAfter }) => sum + (sizeAfter ?? 0), 0);
+			this.announce(`${formatBytes(before)} to ${formatBytes(after)}, ${describeChange(before, after)}.`, runId);
+		} catch (error) {
+			this.announce(errorText(error));
+		} finally {
+			working.hide();
+		}
+	}
+
+	async putBack(runId: string, itemIds?: string[]): Promise<void> {
+		try {
+			const { restored, skipped } = await this.history.restore(runId, itemIds);
+			const lines = [restored ? `Put back ${countPictures(restored)}.` : "Nothing was put back."];
+			for (const { path, reason } of skipped.slice(0, 5)) lines.push(`${path}: ${reason}`);
+			if (skipped.length > 5) lines.push(`and ${skipped.length - 5} more.`);
+			this.announce(lines.join("\n"));
+		} catch (error) {
+			this.announce(errorText(error));
+		}
+	}
+
+	private async undoLast(): Promise<void> {
+		const run = (await this.history.runs()).find(({ items }) =>
+			items.some((item) => !item.restored && item.hasOriginal),
+		);
+		if (run) await this.putBack(run.id);
+		else this.announce("There is nothing to put back.");
+	}
+
+	addSizeRule(folder: string): void {
+		const { sizeRules } = this.settings;
+		if (!sizeRules.some((rule) => rule.folder === folder)) {
+			const rule: SizeRule = {
+				id: window.crypto.randomUUID(),
+				enabled: true,
+				folder,
+				recursive: true,
+				reach: "stored",
+				size: { height: { value: 70, unit: "vh" }, align: "center" },
+				fit: "limit",
+			};
+			this.settings.sizeRules = [...sizeRules, rule];
+			void this.saveSettings();
+		}
+		this.station.trigger("rules");
+	}
+
+	addPictureItems(menu: Menu, file: TFile): void {
+		this.menus.addPictureItems(menu, file);
+	}
+
+	view(file: TFile): void {
+		new ViewModal(this, file).open();
+	}
+
+	edit(file: TFile): Promise<void> {
+		return openEditor(this, file);
+	}
+
+	/** A message, with a button to put the change back when there is one. */
+	announce(message: string, runId: string | null = null): void {
+		if (!runId) {
+			new Notice(message, 6000);
+			return;
+		}
+		const body = createFragment();
+		body.createDiv({ text: message });
+		const button = body.createEl("button", { cls: "ims-notice-button", text: "Put it back" });
+		const notice = new Notice(body, 10_000);
+		button.addEventListener("click", () => {
+			notice.hide();
+			void this.putBack(runId);
+		});
 	}
 }
