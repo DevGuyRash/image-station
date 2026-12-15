@@ -117,7 +117,7 @@ describe("the station", () => {
 		expect(await paths()).toEqual(["Start.md", "boat.webp", "harbor.webp"]);
 		expect(await $$(".ims-row-name").map((name) => name.getText())).toEqual(["boat.webp", "harbor.webp"]);
 		await press("Put everything back");
-		await browser.waitUntil(async () => (await paths()).includes("boat.png"));
+		await browser.waitUntil(async () => !(await paths()).some((path) => path.endsWith(".webp")));
 		expect(await paths()).toEqual(["Start.md", "boat.png", "harbor.png"]);
 	});
 

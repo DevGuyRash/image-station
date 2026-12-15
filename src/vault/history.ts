@@ -3,7 +3,8 @@ import type { EditorView } from "@codemirror/view";
 import { Notice, type Plugin, TFile, type WorkspaceLeaf } from "obsidian";
 import type { History, RestoreResult, RunAction, SettingsSource } from "../contracts";
 import { hash, message, noteType, type Catalog } from "./library";
-import { patchNotes, type Patch, type RecordRun, type Entry, type Change } from "./changes";
+import { carry, inverse, patchNotes, replaceIn } from "./changes";
+import type { Change, Entry, Patch, RecordRun, Replacement } from "./changes";
 import { picture, folder, join, relativePath } from "./links";
 
 const root = ".image-station";
@@ -214,6 +215,7 @@ export class Ledger implements History {
 								typeof p.before !== "string" ||
 								typeof p.after !== "string" ||
 								typeof p.path !== "string" ||
+								!Array.isArray(p.edits) ||
 								p.path
 									.split("/")
 									.some((part) => !part || part.startsWith(".") || part.includes("\\")) ||
@@ -394,33 +396,45 @@ export class Ledger implements History {
 		}
 		if (!file || !noteType.test(file.extension)) throw new Error("Cannot find " + patch.path);
 		const conflict = new Error(file.path + " changed while updating links. Check the note and try again.");
+		let rebased = false;
 		for (let attempt = 0; attempt < 8; attempt++) {
 			const view = this.catalog.editor(file);
 			const current = view?.editor.getValue() ?? (await this.vault.read(file));
-			const before = rebase ? patch.before : patch.after,
-				after = rebase ? patch.after : patch.before;
-			if (current === after) return;
-			if (!rebase && current !== before) {
-				// A short prefix is a possible interrupted write. Keep even that version before repairing it.
-				if (!before.startsWith(current) && !after.startsWith(current)) {
-					await this.copyAside(file.path, after);
-					return;
+			const planned = rebase ? patch.before : patch.after,
+				wanted = rebase ? patch.after : patch.before;
+			if (current === wanted) return;
+			let edits: Replacement[] | null = rebase ? patch.edits : inverse(patch);
+			if (current !== planned)
+				if (rebase) {
+					// Storing the plan takes a moment. Someone may type through it, again and again.
+					edits = rebased ? carry(edits, planned, current) : null;
+					if (!edits) {
+						await rebase();
+						rebased = true;
+						continue;
+					}
+				} else if (planned.startsWith(current) || wanted.startsWith(current)) {
+					// A short prefix is a possible interrupted write. Keep even that version before repairing it.
+					await this.copyAside(file.path, current);
+					edits = [{ from: 0, to: current.length, text: wanted }];
+				} else {
+					edits = carry(edits, planned, current);
+					if (!edits) {
+						await this.copyAside(file.path, wanted);
+						return;
+					}
 				}
-				await this.copyAside(file.path, current);
-			}
-			if (rebase && current !== before) {
-				await rebase();
-				continue;
-			}
+			if (!edits.length) return;
+			const next = replaceIn(current, edits);
 			if (view) {
 				const cm = (view.editor as typeof view.editor & { cm?: EditorView }).cm;
-				if (!cm || cm.state.doc.toString() !== current) throw conflict;
+				if (!cm) throw conflict;
+				if (cm.state.doc.toString() !== current) continue;
 				cm.dispatch({
-					changes: rebase
-						? patch.edits.map((e) => ({ from: e.from, to: e.to, insert: e.text }))
-						: { from: 0, to: current.length, insert: after },
+					changes: edits.map((e) => ({ from: e.from, to: e.to, insert: e.text })),
 					annotations: Transaction.addToHistory.of(false),
 				});
+				if (rebase) Object.assign(patch, { before: current, after: next, edits });
 				// Someone typing fast can change the note more than once between the save and the check.
 				const versions = new Set([view.editor.getValue()]);
 				const { workspace } = this.catalog.app;
@@ -433,18 +447,18 @@ export class Ledger implements History {
 					workspace.offref(typing);
 				}
 				return;
-			} else
-				try {
-					await this.vault.process(file, (text) => {
-						if (text !== current) throw conflict;
-						return after;
-					});
-				} catch (e) {
-					if (e !== conflict || !rebase) throw e;
-					await rebase();
-					continue;
-				}
-			if ((await this.vault.read(file)) !== after) throw conflict;
+			}
+			try {
+				await this.vault.process(file, (text) => {
+					if (text !== current) throw conflict;
+					return next;
+				});
+			} catch (e) {
+				if (e !== conflict) throw e;
+				continue;
+			}
+			if (rebase) Object.assign(patch, { before: current, after: next, edits });
+			if ((await this.vault.read(file)) !== next) throw conflict;
 			return;
 		}
 		throw conflict;
@@ -795,7 +809,8 @@ export class Ledger implements History {
 		const written = new Map(patches.map((p) => [p.path, p]));
 		let checked = -1;
 		const stillUnlinked = async () => {
-			while (leaving.size && checked !== this.catalog.revision) {
+			// Every key changes a note. Someone who keeps typing must not hold this up for as long as they type.
+			for (let pass = 0; pass < 50 && leaving.size && checked !== this.catalog.revision; pass++) {
 				const since = checked;
 				checked = this.catalog.revision;
 				for (const note of await this.catalog.notes(undefined, since)) {

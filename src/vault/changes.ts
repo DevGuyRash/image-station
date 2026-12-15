@@ -164,17 +164,46 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 				occurrences.set(raw, rank + 1);
 			}
 			for (const mark of provenance.values()) mark.total = occurrences.get(mark.written)!;
-			let after = "",
-				start = 0;
-			for (const edit of edits) {
-				after += text.slice(start, edit.from) + edit.text;
-				start = edit.to;
-			}
-			patches.push({ path: file.path, before: text, after: after + text.slice(start), edits });
+			patches.push({ path: file.path, before: text, after: replaceIn(text, edits), edits });
 		}
 	}
 	for (const [i, c] of changes.entries())
 		if (!partial && c.source && !entries[i]!.marks.length)
 			throw new Error("The web link changed. Check the note and try again.");
 	return patches;
+}
+
+/** The replacements that turn a patched note back into what it was. */
+export function inverse({ before, edits }: Patch): Replacement[] {
+	let moved = 0;
+	return edits.map(({ from, to, text }) => {
+		const start = from + moved;
+		moved += text.length - (to - from);
+		return { from: start, to: start + text.length, text: before.slice(from, to) };
+	});
+}
+/** The same replacements in a note that was typed in since, or null when the typing touched them. */
+export function carry(edits: Replacement[], planned: string, current: string): Replacement[] | null {
+	const shorter = Math.min(planned.length, current.length);
+	let head = 0,
+		tail = 0;
+	while (head < shorter && planned[head] === current[head]) head++;
+	while (tail < shorter - head && planned.at(-1 - tail) === current.at(-1 - tail)) tail++;
+	const moved = current.length - planned.length;
+	const result: Replacement[] = [];
+	for (const { from, to, text } of edits) {
+		if (to <= head) result.push({ from, to, text });
+		else if (from >= planned.length - tail) result.push({ from: from + moved, to: to + moved, text });
+		else return null;
+	}
+	return result;
+}
+export function replaceIn(text: string, edits: Replacement[]) {
+	let result = "",
+		start = 0;
+	for (const edit of edits) {
+		result += text.slice(start, edit.from) + edit.text;
+		start = edit.to;
+	}
+	return result + text.slice(start);
 }

@@ -1,6 +1,7 @@
 import { Names, namePattern } from "../../src/vault/names";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { carry, inverse, replaceIn } from "../../src/vault/changes";
 import { links, retarget, written } from "../../src/vault/links";
 
 test("link spans exclude prose, caption, size, title, angle brackets and subpath", () => {
@@ -119,4 +120,27 @@ test("plain properties gain quotes only when the new name needs them", () => {
 	);
 	const [quoted] = links('---\ncover: "start.png"\n---\n');
 	assert.equal(written(quoted!, "@home.png"), "@home.png");
+});
+
+test("planned link changes move along with typing elsewhere, and give up when it touches them", () => {
+	const before = "a [[one.png]] b [[two.png]] c";
+	const at = (name: string, text: string) => {
+		const from = before.indexOf(name);
+		return { from, to: from + name.length, text };
+	};
+	const edits = [at("one.png", "first.webp"), at("two.png", "2.webp")];
+	const after = "a [[first.webp]] b [[2.webp]] c";
+	const write = (current: string) => {
+		const carried = carry(edits, before, current);
+		return carried && replaceIn(current, carried);
+	};
+	assert.equal(write(before), after);
+	assert.equal(write("xx" + before), "xx" + after);
+	assert.equal(write(before + " more"), after + " more");
+	assert.equal(write(before.replace(" b ", " bbb ")), after.replace(" b ", " bbb "));
+	assert.equal(write(before.replace(" b ", "")), after.replace(" b ", ""));
+	assert.equal(write(before.replace("one.png", "on.png")), null);
+	const back = inverse({ path: "n.md", before, after, edits });
+	assert.equal(replaceIn(after, back), before);
+	assert.equal(replaceIn("xx" + after, carry(back, after, "xx" + after)!), "xx" + before);
 });
