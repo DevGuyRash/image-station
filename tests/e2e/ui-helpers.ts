@@ -115,7 +115,11 @@ export const shownPicture = (): ReturnType<typeof $> =>
 /** Right-clicks, or on a phone sends the event Obsidian sends for a long press, which the emulator does not make. */
 export async function openPictureMenu(picture: ReturnType<typeof $>): Promise<void> {
 	const phone = await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isPhone);
-	if (!phone) return picture.click({ button: "right" });
+	if (!phone) {
+		// A picture that just loaded may still be taking its size.
+		await standStill(picture);
+		return picture.click({ button: "right" });
+	}
 	await picture.scrollIntoView({ block: "center" });
 	await browser.execute(
 		(element: HTMLElement) => {
@@ -133,7 +137,8 @@ async function standStill(element: ReturnType<typeof $>): Promise<void> {
 	await browser.waitUntil(
 		async () => {
 			const before = last;
-			last = await element.getLocation("y");
+			const { y } = await element.getLocation();
+			last = y + (await element.getSize("height"));
 			return last === before;
 		},
 		{ interval: 100 },

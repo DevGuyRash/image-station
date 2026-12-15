@@ -384,21 +384,22 @@ describe("picture display", () => {
 					await leaf.setViewState({ type: "markdown", state: { file: file.path, mode: "preview" } });
 					const p = (app as unknown as Host).plugins.plugins["image-station"];
 					const root = leaf.view.containerEl;
-					async function read(n: number) {
+					async function read(n: number, atEnd = false) {
 						for (let count = 0; count < 100; count++) {
 							const el = root.querySelector<HTMLImageElement>(
 								'.markdown-reading-view .image-embed[alt^="Picture ' + n + ' "] img',
 							);
 							if (el?.naturalWidth) return [el.offsetWidth, p.display.findPicture(el)?.note.path];
+							// The end moves as sections are drawn and turn out taller than guessed.
+							if (atEnd) scroller.scrollTop = scroller.scrollHeight;
 							// The main window is covered by now, which slows its timers down.
 							await new Promise((r) => root.win.setTimeout(r, 50));
 						}
 						throw new Error("Missing picture " + n);
 					}
-					const top = await read(0);
 					const scroller = root.querySelector<HTMLElement>(".markdown-reading-view .markdown-preview-view")!;
-					scroller.scrollTop = scroller.scrollHeight;
-					const bottom = await read(99);
+					const top = await read(0);
+					const bottom = await read(99, true);
 					p.display.refresh();
 					scroller.scrollTop = 0;
 					return [top, bottom, await read(0)];
