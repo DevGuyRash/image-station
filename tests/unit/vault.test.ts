@@ -1,0 +1,78 @@
+import { Names, namePattern } from "../../src/vault/names";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { links, retarget } from "../../src/vault/links";
+
+test("link spans exclude prose, caption, size, title, angle brackets and subpath", () => {
+	const text = `---
+banner: "media/a b.png"
+---
+a b.png
+[caption](<media/a b.png#part> "title")
+![alt](../media/a%20b.png)
+\x60\x60\x60
+![[a b.png#part|caption|300]]
+\x60\x60\x60
+[id]: media/a%20b.png "caption"
+<img src='media/a b.png'>
+<a href="media/a b.png">
+![x](foo(bar).png)
+`;
+	assert.deepEqual(
+		links(text).map((x) => text.slice(x.from, x.to)),
+		[
+			"media/a b.png",
+			"media/a b.png",
+			"../media/a%20b.png",
+			"a b.png",
+			"media/a%20b.png",
+			"media/a b.png",
+			"media/a b.png",
+			"foo(bar).png",
+		],
+	);
+});
+test("relative and encoded targets retain their style", () => {
+	const [link] = links("![x](../media/a%20b.png)");
+	assert.equal(retarget(link!, "notes/a.md", "media/new name.webp", true), "../media/new%20name.webp");
+});
+
+test("ordinary text above a thematic break does not turn a mention into a property", () => {
+	assert.deepEqual(links("Intro\n---\nbanner: photo.png\n---\nphoto.png"), []);
+});
+test("canvas source ranges account for escaped text and Excalidraw file keys remain untouched", () => {
+	const board = JSON.stringify({
+		nodes: [{ type: "text", text: 'quote "x"\n![[cat.png|200]]' }, { file: "folder/cat.png" }],
+	});
+	assert.deepEqual(
+		links(board, true).map((l) => board.slice(l.from, l.to)),
+		["cat.png", "folder/cat.png"],
+	);
+	const drawing = "## Embedded Files\n1234: [[cat.png]]\n5678: https://example.org/a.png";
+	assert.deepEqual(
+		links(drawing).map((l) => l.raw),
+		["cat.png", "https://example.org/a.png"],
+	);
+});
+test("patterns sanitize, pad and resolve collisions without changing folders or extensions", () => {
+	const date = new Date(2026, 0, 31, 14, 5, 9);
+	const name = namePattern(
+		"{note}/{name}-{folder}-{date}-{time}-{n}-{nn}-{nnn}-{width}x{height}",
+		"Pictures/photo.jpg",
+		"Chapter",
+		2,
+		date,
+		{ width: 120, height: 80 },
+	);
+	assert.equal(name, "Pictures/Chapter-photo-Pictures-2026-01-31-14-05-09-2-02-002-120x80.jpg");
+	const names = new Names(["Pictures/CAT.jpg"]);
+	assert.equal(names.reserve("Pictures/cat.jpg"), "Pictures/cat 1.jpg");
+	assert.equal(names.reserve("Pictures/cat.jpg"), "Pictures/cat 2.jpg");
+});
+test("table escapes are outside the link target", () => {
+	const text = "| ![[a.png\\|200]] |";
+	assert.deepEqual(
+		links(text).map((l) => text.slice(l.from, l.to)),
+		["a.png"],
+	);
+});
