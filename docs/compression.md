@@ -16,6 +16,10 @@ These are empirical guardrails. The unit test erases an eight-pixel stroke from 
 
 For pages, small pictures and artwork, try indexed PNG and lossless WebP. Exact palettes take priority. On overflow, pool neighbouring RGB values while keeping alpha separate, and check the result after decoding. Use 1, 2, 4 or 8 bits per palette index. Tagged colour profiles bypass the palette. For photographs, start with browser WebP and JPEG. When no file has passed, retry WebP at 92 or 76 on balanced or smallest. Same-type JPEG can similarly retry at 94 or 82. Smart considers AVIF for non-flat pictures up to 500,000 pixels on desktop. Same-type AVIF and explicit AVIF conversion do not have this search limit. Smart skips AVIF when retaining camera information. JPEG only competes on opaque pictures. Lossless WebP is still available as a fallback on photographic PNGs. A flat picture here has more than 18% equal adjacent samples or fewer than 65,536 pixels.
 
+Keep every pixel leaves a picture with more than 8 bits per channel alone, because decoding would round it.
+
+Re-encoding drops camera details unless they are kept. When no smaller file wins and details should go, PNG, JPEG and WebP lose only their metadata blocks, and SVG its metadata elements, with the picture data untouched. The way up is kept. AVIF, HEIC and TIFF have no such fallback, so an unchanged file of those types still carries them.
+
 ## Measurements
 
 Real Obsidian 1.13.4 on Linux, installer 1.5.8, Chromium 120, virtual display, production worker. Each case ran through the plugin instance after an inspect, once in the order WebP 84, JPEG 88, AVIF 68, lossless, same-type, highest, balanced, smallest, then once in reverse. Time is elapsed milliseconds for the public optimize call including message copies and decoding. Ranges show both observations, including first codec use. Numbers are illustrative on a shared desktop. The six inputs are independent cases. Repeat runs are timing checks.

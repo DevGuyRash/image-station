@@ -11,9 +11,9 @@ Open the station from the ribbon, then drop in pictures or folders, or choose a 
 - **Smart** is the default. It tries several ways on each picture and keeps the smallest one that still looks the same. [How it decides](docs/compression.md)
 - **Keep the file type** shrinks a PNG as a PNG and a JPEG as a JPEG.
 - **Keep every pixel** saves less and loses nothing.
-- **Convert** turns everything into WebP, AVIF, JPEG or PNG at the quality you pick.
+- **Convert** turns pictures into WebP, AVIF, JPEG or PNG at the quality you pick. SVG drawings stay drawings unless you ask.
 
-It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side, and camera details such as the location are removed unless you keep them. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
+It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
 
 You do not have to open the station. Right-click a picture or a folder to optimize it on the spot, or turn on **Optimize pictures as I add them** in the settings to shrink what you paste or drop into a note.
 
@@ -23,7 +23,7 @@ Right-click a picture in a note and choose **Picture size**. The picture follows
 
 ![A picture in a note being resized with a slider](docs/images/note.webp)
 
-To size many at once, set a size for a folder, with or without the folders inside it. You can go by where the pictures are kept or by which notes show them. The station lists exactly which pictures a setting changes.
+To size many at once, set a size for a folder, with or without the folders inside it. You can go by where the pictures are kept or by which notes show them. The station lists the pictures a setting changes, and leaves out those with a closer size of their own.
 
 ![A folder setting with a sketch of the result](docs/images/sizes.webp)
 
@@ -55,11 +55,11 @@ A picture counts as unused when no note, canvas or property links to it. Image S
 
 Every change is listed under **History**, where you can compare and put back one picture or a whole run. Links go back too. **Put back the last change** is also a command.
 
-Originals are kept for 30 days by default, in a hidden `.image-station` folder in your vault. You can keep them longer, delete them, or turn this off. Obsidian Sync skips hidden folders, and the folder tells Git to ignore it, so originals stay on the device where you made the change. This is an undo, not a backup.
+Originals are kept for 30 days by default, in a hidden `.image-station` folder in your vault. You can keep new ones longer, or not at all. Those already stored keep the time they were given until you delete them. Obsidian Sync skips hidden folders, and the folder tells Git to ignore it, so originals stay on the device where you made the change. This is an undo, not a backup.
 
 ## Privacy
 
-Everything runs on your device. There is no account, tracking or advertising. The only network use is when you choose to save a picture from the web, which downloads it from the address in your note. Obsidian's own rules apply when a note shows a web picture.
+Everything runs on your device. There is no account, tracking or advertising. Outside your vault, it reads only the files and folders you drop on it or paste. The only network use is when you choose to save a picture from the web, which downloads it from the address in your note. Obsidian's own rules apply when a note shows a web picture.
 
 ## Limits
 
