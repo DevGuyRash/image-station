@@ -1,0 +1,120 @@
+import { $, $$, browser } from "@wdio/globals";
+import type ImageStation from "../../src/main";
+import type { Run } from "../../src/contracts";
+
+/** A picture with enough detail that compression has something to do. Different seeds give different bytes. */
+export async function createPicture(path: string, width = 900, height = 600, seed = 1): Promise<void> {
+	await browser.executeObsidian(
+		async ({ app }, target, w, h, start) => {
+			const canvas = activeDocument.createElement("canvas");
+			canvas.width = w;
+			canvas.height = h;
+			const context = canvas.getContext("2d")!;
+			const sky = context.createLinearGradient(0, 0, w, h);
+			sky.addColorStop(0, `hsl(${start * 47} 70% 45%)`);
+			sky.addColorStop(1, "#f2c14e");
+			context.fillStyle = sky;
+			context.fillRect(0, 0, w, h);
+			let state = start;
+			const random = () => (state = (state * 16807) % 2147483647) / 2147483647;
+			for (let i = 0; i < 400; i++) {
+				context.fillStyle = `hsl(${random() * 360} 60% 50% / 0.5)`;
+				context.beginPath();
+				context.arc(random() * w, random() * h, random() * 40, 0, 7);
+				context.fill();
+			}
+			const blob = await new Promise<Blob>((resolve) => canvas.toBlob((made) => resolve(made!), "image/png"));
+			const folder = target.split("/").slice(0, -1).join("/");
+			if (folder && !app.vault.getFolderByPath(folder)) await app.vault.createFolder(folder);
+			await app.vault.createBinary(target, await blob.arrayBuffer());
+		},
+		path,
+		width,
+		height,
+		seed,
+	);
+}
+
+export async function createNote(path: string, content: string): Promise<void> {
+	await browser.executeObsidian(
+		({ app }, target, text) => app.vault.create(target, text).then(() => undefined),
+		path,
+		content,
+	);
+	// Link lookups need Obsidian's index of the new note.
+	await browser.waitUntil(() =>
+		browser.executeObsidian(({ app }, target) => app.metadataCache.getCache(target) !== null, path),
+	);
+}
+
+export const readNote = async (path: string): Promise<string> =>
+	await browser.executeObsidian(({ app }, target) => app.vault.adapter.read(target), path);
+
+export const paths = (): Promise<string[]> =>
+	browser.executeObsidian(({ app }) =>
+		app.vault
+			.getFiles()
+			.map(({ path }) => path)
+			.sort(),
+	);
+
+export const digest = async (path: string): Promise<string> =>
+	await browser.executeObsidian(async ({ app }, target) => {
+		const hash = await crypto.subtle.digest("SHA-256", await app.vault.adapter.readBinary(target));
+		return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+	}, path);
+
+/** Runs code against the plugin for setup and for reading results. The journeys themselves click. */
+export async function withPlugin<T, A extends unknown[]>(
+	use: (plugin: ImageStation, ...args: A) => T | Promise<T>,
+	...args: A
+): Promise<T> {
+	return browser.executeObsidian(
+		async ({ app }, source, values) => {
+			const plugin = (app as never as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins[
+				"image-station"
+			];
+			return new Function(`return (${source})`)()(plugin, ...values) as T;
+		},
+		use.toString(),
+		args as unknown[],
+	) as Promise<T>;
+}
+
+export const runs = (): Promise<Run[]> => withPlugin((plugin) => plugin.history.runs());
+
+export async function openTab(tab: "optimize" | "library" | "sizes" | "history"): Promise<void> {
+	await withPlugin((plugin, name) => plugin.openStation(name), tab);
+	await $(`.ims-tab[aria-selected="true"]`).waitForDisplayed();
+}
+
+export async function press(text: string, within = "body"): Promise<void> {
+	const button = $(within).$(`.//button[normalize-space()="${text}"]`);
+	await button.waitForClickable({ timeoutMsg: `no button called "${text}"` });
+	await button.click();
+}
+
+export async function openNote(path: string, mode: "preview" | "source" = "preview"): Promise<void> {
+	await browser.executeObsidian(
+		async ({ app }, target, view) => {
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath(target)!, { state: { mode: view, source: false } });
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		},
+		path,
+		mode,
+	);
+}
+
+/** The picture inside the active note. */
+export const shownPicture = (): ReturnType<typeof $> => $(".workspace-leaf.mod-active .internal-embed img");
+
+export async function chooseMenuItem(title: string): Promise<void> {
+	const item = $(`//*[contains(@class,"menu-item-title") and normalize-space()="${title}"]`);
+	await item.waitForDisplayed({ timeoutMsg: `no menu item called "${title}"` });
+	await item.click();
+}
+
+export async function menuItems(): Promise<string[]> {
+	return $$(".menu .menu-item-title").map((item) => item.getText());
+}

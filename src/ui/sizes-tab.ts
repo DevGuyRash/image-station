@@ -239,6 +239,7 @@ export function renderSizeControl(
 	const unit = units.find((option) => option.unit === value.unit) ?? (value.unit === "%" ? units[0] : undefined);
 	const slider = new SliderComponent(row)
 		.setLimits(1, unit?.max ?? 100, 1)
+		.setDisplayFormat(() => "")
 		.setInstant(true)
 		.setValue(Math.min(value.value, unit?.max ?? 100));
 	slider.sliderEl.setAttribute("aria-label", name);
