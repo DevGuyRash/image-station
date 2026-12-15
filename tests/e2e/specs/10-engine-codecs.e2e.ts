@@ -530,6 +530,85 @@ describe("Camera details", () => {
 		expect(result).toEqual(["unsupported-for-method", true, false]);
 	});
 
+	it("finds what ImageMagick writes about a photo, and reads a JPEG with a full Photoshop block", async () => {
+		const result = await browser.executeObsidian(
+			async ({ app }, base64, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const canvas = new OffscreenCanvas(40, 30);
+				canvas.getContext("2d")!.fillRect(5, 5, 20, 9);
+				const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+				const withText = (type: string, key: string) => {
+					const text = new TextEncoder().encode(type + key + "\0" + "some value");
+					const size = new DataView(new ArrayBuffer(4));
+					size.setUint32(0, text.length - 4);
+					// The header ends at byte 33. Readers here do not check the sum that follows a chunk.
+					return new Blob([png.slice(0, 33), size, text, new Uint8Array(4), png.slice(33)]).arrayBuffer();
+				};
+				const found = [];
+				for (const [type, key] of [
+					["zTXt", "Raw profile type exif"],
+					["iTXt", "Raw profile type iptc"],
+					["tEXt", "exif:GPSLatitude"],
+					["tEXt", "date:create"],
+				] as const)
+					found.push((await engine.inspect(await withText(type, key), "a.png")).hasMetadata);
+				const bare = await engine.optimize(await withText("zTXt", "Raw profile type exif"), "a.png", {
+					...recipe,
+					method: "same-type",
+				});
+				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+				const block = new Uint8Array([255, 237, 255, 255, ...new Uint8Array(65533)]);
+				const full = await new Blob([photo.slice(0, 2), block, photo.slice(2)]).arrayBuffer();
+				return {
+					found,
+					cleaned: bare.status === "optimized" && !bare.after.hasMetadata,
+					width: (await engine.inspect(full, "a.jpg")).width > 0,
+				};
+			},
+			fixture("oriented.jpg"),
+			recipe,
+		);
+		expect(result).toEqual({ found: [true, true, true, false], cleaned: true, width: true });
+	});
+
+	it("keeps drawings that their app can still open, unless asked to flatten them", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const scene =
+				"<!-- payload-type:application/vnd.excalidraw+json --><!-- payload-start -->QUJD<!-- payload-end -->";
+			const svg = new TextEncoder().encode(
+				`<svg   xmlns="http://www.w3.org/2000/svg"     viewBox="0 0 90 60"><metadata>${scene}</metadata>` +
+					'<rect     width="40"      height="20"      fill="red"/></svg>',
+			).buffer;
+			const drawing = await engine.optimize(svg, "a.svg", { ...recipe, minSavingPercent: 0 });
+			const canvas = new OffscreenCanvas(40, 30);
+			canvas.getContext("2d")!.fillRect(5, 5, 20, 9);
+			const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+			const text = new TextEncoder().encode("tEXtmxfile\0<mxfile/>");
+			const size = new DataView(new ArrayBuffer(4));
+			size.setUint32(0, text.length - 4);
+			const diagram = await new Blob([
+				png.slice(0, 33),
+				size,
+				text,
+				new Uint8Array(4),
+				png.slice(33),
+			]).arrayBuffer();
+			const reasons = [];
+			for (const choice of [{}, { method: "convert" }, { method: "convert", drawings: true }] as const) {
+				const out = await engine.optimize(diagram.slice(0), "a.png", { ...recipe, ...choice });
+				reasons.push(out.status === "unchanged" ? out.reason : out.status);
+			}
+			return {
+				drawing: drawing.status === "optimized" && new TextDecoder().decode(drawing.bytes).includes(scene),
+				reasons,
+			};
+		}, recipe);
+		expect(result).toEqual({ drawing: true, reasons: ["editable", "editable", "optimized"] });
+	});
+
 	it("leaves pictures with finer colour steps alone when every pixel must stay", async () => {
 		const result = await browser.executeObsidian(async ({ app }, recipe) => {
 			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins

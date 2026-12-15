@@ -4,6 +4,10 @@ import type { Bytes } from "./protocol";
 import { ascii, string, join, numberBytes, requireValid, png, riff, webp } from "./binary";
 const xmpKey = "XML:com.adobe.xmp\0";
 const jpegKey = "http://ns.adobe.com/xap/1.0/\0";
+// ImageMagick writes what it knows about a photo as plain PNG text.
+const personal =
+	/^(?:Raw profile type (?!ic[cm])|(?:exif|iptc|xmp|photoshop|tiff|dc):|(?:Author|Artist|Location|GPS)\b)/i;
+const drawingSource = /^(?:application\/vnd\.excalidraw|mxfile|mxGraphModel|plantuml)/i;
 export interface Header {
 	kind: PictureKind;
 	width: number;
@@ -16,6 +20,8 @@ export interface Header {
 	deep?: boolean;
 	/** Holds more than the one picture that decoding returns, such as a stereo pair, a motion clip or more pages. */
 	extra?: boolean;
+	/** A picture of a drawing that carries the drawing itself, so that its app can open it again. */
+	editable?: boolean;
 	exif?: Bytes;
 	xmp?: Bytes;
 	compressedXMP?: boolean;
@@ -94,7 +100,11 @@ export function header(b: Bytes): Header {
 			requireValid(i + 12 + n <= b.length);
 			if (id === "iCCP" || id === "cICP") h.profile = true;
 			if (id === "acTL") h.animated = true;
-			if (/^[zi]?.EXt$/i.test(id) && string(data, 0, 16) === "Raw profile type") h.camera = true;
+			if (["tEXt", "zTXt", "iTXt"].includes(id)) {
+				const key = string(data, 0, 80).split("\0")[0]!;
+				if (personal.test(key)) h.camera = true;
+				if (drawingSource.test(key)) h.editable = true;
+			}
 			if (id === "eXIf") h.exif = data;
 			if (id === "iTXt" && string(data, 0, xmpKey.length) === xmpKey) {
 				let start = xmpKey.length + 2;

@@ -9,8 +9,10 @@ function* embeddedPictures(text: string) {
 	for (const match of text.matchAll(/data:image\/(?:gif|png|jpe?g|webp|avif);base64,([\w+/=\s]+)/gi))
 		yield header(unbase64(match[1]!));
 }
+/** Excalidraw keeps the drawing itself in comments, with or without a metadata element around them. */
+const editable = (text: string) => /application\/vnd\.excalidraw/.test(text);
 export function svgHasDetails(text: string): boolean {
-	if (/<(?:\w+:)?metadata\b|<x:xmpmeta\b/i.test(text)) return true;
+	if (!editable(text) && /<(?:\w+:)?metadata\b|<x:xmpmeta\b/i.test(text)) return true;
 	return [...embeddedPictures(text)].some(hasDetails);
 }
 
@@ -76,19 +78,21 @@ export async function shrinkSVG(
 	optimize: (b: Bytes, r: Recipe) => Promise<OptimizeOutcome>,
 ) {
 	const { text, pixels } = svg;
+	const drawing = editable(text);
+	const keepDetails = recipe.keepMetadata || drawing;
 	// Only collapse XML separators outside quotes. Text content, including
 	// significant whitespace inside tspans and style blocks, stays byte-for-byte.
 	const details = /<((?:\w+:)?metadata)\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1\s*>)/;
 	const gentle = text.replace(
 		new RegExp(
 			/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/.source +
-				(recipe.keepMetadata ? "" : "|" + details.source) +
+				(keepDetails ? "" : "|" + details.source) +
 				/|<[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>/.source,
 			"g",
 		),
 		(tag) => {
-			if (!recipe.keepMetadata && /^<(?:\w+:)?metadata\b/.test(tag)) return "";
-			if (tag.startsWith("<!--")) return /copyright|licen[cs]e|@preserve|^<!--!/i.test(tag) ? tag : "";
+			if (!keepDetails && /^<(?:\w+:)?metadata\b/.test(tag)) return "";
+			if (tag.startsWith("<!--")) return drawing || /copyright|licen[cs]e|@preserve|^<!--!/i.test(tag) ? tag : "";
 			if (tag.startsWith("<!")) return tag;
 			return tag.replace(/"[^"]*"|'[^']*'|\s+|=/g, (part, offset: number) => {
 				if (!/^\s/.test(part)) return part;

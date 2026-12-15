@@ -103,7 +103,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 		new Setting(parent)
 			.setName("Convert drawings too")
 			.setDesc(
-				"SVG drawings stay sharp at any size. As pictures they blur when you zoom in, and often get bigger.",
+				"SVG drawings stay sharp at any size. As pictures they blur when you zoom in, and often get bigger. Excalidraw and draw.io can no longer open them.",
 			)
 			.addToggle((toggle) => toggle.setValue(recipe.drawings).onChange((drawings) => change({ drawings })));
 	}

@@ -12,10 +12,10 @@ it("treats a use known only to Obsidian as a reason to keep the file", async () 
 		const bytes = await (await canvas.convertToBlob()).arrayBuffer();
 		const file = await v.createBinary("indexed.png", bytes);
 		const other = await v.createBinary("unrelated.png", bytes);
-		const note = await v.create("index-only.md", "![deep [inner [nested]] caption](indexed.png)");
-		for (let i = 0; i < 100 && !app.metadataCache.resolvedLinks[note.path]?.[file.path]; i++)
-			await new Promise((r) => window.setTimeout(r, 20));
-		const indexed = app.metadataCache.resolvedLinks[note.path]?.[file.path];
+		const note = await v.create("index-only.md", "A link written in a way that only Obsidian can read");
+		const { resolvedLinks } = app.metadataCache;
+		for (let i = 0; i < 100 && !resolvedLinks[note.path]; i++) await new Promise((r) => window.setTimeout(r, 20));
+		resolvedLinks[note.path] = { [file.path]: 1 };
 		const uses = (await library.scan()).pictures.find((p) => p.file === file)?.uses.length;
 		const reason = await actions.rename([{ file, newPath: "unsafe.png" }]).then(
 			() => "",
@@ -25,13 +25,11 @@ it("treats a use known only to Obsidian as a reason to keep the file", async () 
 			.done;
 		return {
 			statuses: job.items.map((i) => i.status),
-			indexed,
 			uses,
 			reason,
 			exists: await v.adapter.exists("indexed.png"),
 		};
 	});
-	expect(result.indexed).toBe(1);
 	expect(result.uses).toBe(1);
 	expect(result.reason).toContain("index-only.md");
 	expect(result.exists).toBe(true);

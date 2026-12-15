@@ -611,7 +611,13 @@ class EditorModal extends Modal {
 					? `Saved a copy as ${result.name}.`
 					: `Saved ${result.name}.${undoable ? " You can undo this from History." : ""}`,
 			);
-			if (undoable && this.state.marks.some(({ tool }) => tool === "cover")) await this.offerToForget(result);
+			if (asCopy || !this.state.marks.some(({ tool }) => tool === "cover")) return;
+			if (undoable) await this.offerToForget(result);
+			else
+				new Notice(
+					"Obsidian deleted the uncovered picture the way it deletes any file. Empty your trash if nobody may see it.",
+					0,
+				);
 		} catch (error) {
 			new Notice(errorText(error), 10_000);
 			this.renderButtons();

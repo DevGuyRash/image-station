@@ -4,6 +4,9 @@ const UNCHANGED: Record<UnchangedReason, string> = {
 	"already-small": "Already as small as it gets with these choices.",
 	animation: "This one moves. Only Smart can shrink animations, and it left this one alone.",
 	drawing: 'Drawings (SVG) are left as they are. Turn on "Convert drawings too" to change them.',
+	editable:
+		"This drawing can still be opened in the app that made it, so it was left alone. " +
+		'Convert with "Convert drawings too" makes it a plain picture.',
 	"unsupported-for-method": "This picture cannot be shrunk this way. Try Smart or Convert.",
 };
 

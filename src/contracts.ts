@@ -56,7 +56,7 @@ export interface PictureInfo {
 	hasMetadata: boolean;
 }
 
-export type UnchangedReason = "already-small" | "animation" | "drawing" | "unsupported-for-method";
+export type UnchangedReason = "already-small" | "animation" | "drawing" | "editable" | "unsupported-for-method";
 
 export type OptimizeOutcome =
 	| {

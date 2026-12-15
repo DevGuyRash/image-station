@@ -1,6 +1,12 @@
 import type { Bytes } from "./protocol";
 export const ascii = (s: string) => new TextEncoder().encode(s);
-export const string = (b: Bytes, i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+export function string(b: Bytes, i: number, n: number) {
+	const end = Math.min(i + n, b.length);
+	let text = "";
+	// A function call takes a limited number of arguments.
+	for (; i < end; i += 8192) text += String.fromCharCode(...b.subarray(i, Math.min(i + 8192, end)));
+	return text;
+}
 export function join(...parts: Bytes[]) {
 	const result = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
 	let offset = 0;

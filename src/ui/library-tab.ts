@@ -516,7 +516,7 @@ export class LibraryTab extends Component {
 					? `${countPictures(staying)} will stay because notes still use ${staying === 1 ? "it" : "them"}.`
 					: "No note uses them.",
 				originals.keep === "never"
-					? "Originals are not kept, so they go to your trash instead."
+					? "Originals are not kept, so this deletes them the way Obsidian is set to delete files."
 					: originals.keep === "days"
 						? `You can put them back from History for ${originals.days} days. After that they are gone.`
 						: "You can put them back from History.",

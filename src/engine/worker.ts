@@ -55,6 +55,7 @@ async function optimize(
 	r: Recipe,
 	mobile: boolean,
 ): Promise<OptimizeOutcome> {
+	if (h.editable && !(r.method === "convert" && r.drawings)) return unchanged(before, "editable");
 	const result = await shrink(bytes, h, source, before, r, mobile);
 	if (result.status === "optimized" || r.keepMetadata || !before.hasMetadata) return result;
 	const bare = r.method === "lossless" && h.extra ? null : withoutDetails(bytes, h);

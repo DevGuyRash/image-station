@@ -1,6 +1,6 @@
-import { MarkdownView, getLinkpath, type Plugin, type TFile } from "obsidian";
+import { MarkdownView, TFile, getLinkpath, type Plugin } from "obsidian";
 import type { Display, Library, SettingsSource, PictureSize, SizeExplanation } from "../contracts";
-import { decode } from "../vault/links";
+import { decode, picture } from "../vault/links";
 import { reachOf } from "./reach";
 import { edit, type Section } from "./edit";
 import { paint, clear, writtenAlt } from "./paint";
@@ -184,6 +184,21 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 	observe(activeDocument);
 	workspace.iterateAllLeaves((l) => observe(l.view.containerEl.doc));
 	plugin.registerEvent(vault.on("rename", () => repaint()));
+	workspace.onLayoutReady(() => {
+		plugin.registerEvent(
+			// Obsidian goes on showing the picture it has loaded when another takes its name.
+			vault.on("create", (file) => {
+				if (disposed || !(file instanceof TFile) || !picture.test(file.name)) return;
+				const now = vault.getResourcePath(file),
+					[address] = now.split("?");
+				for (const ref of tracked) {
+					const media = ref.deref();
+					if (!media?.instanceOf(HTMLImageElement)) continue;
+					if (media.src !== now && media.src.split("?")[0] === address) media.src = now;
+				}
+			}),
+		);
+	});
 	plugin.registerEvent(workspace.on("window-open", (w) => observe(w.doc)));
 	plugin.registerEvent(workspace.on("window-close", (w) => close(w.doc)));
 	plugin.registerEvent(

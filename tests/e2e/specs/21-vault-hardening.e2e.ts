@@ -117,7 +117,7 @@ describe("picture safeguards", () => {
 			await manager.disablePlugin("image-station");
 			await manager.enablePlugin("image-station");
 			const undo = await manager.plugins["image-station"].history.restore(run.id);
-			return { renamed, path, restored: undo.restored, date: v.getFileByPath("dated.png")?.stat.mtime };
+			return { renamed, path, restored: undo.restored, date: v.getFileByPath("moved/dated.png")?.stat.mtime };
 		});
 		expect(r).toEqual({ renamed: 1e12, path: "moved/dated.png", restored: 1, date: 1e12 });
 	});

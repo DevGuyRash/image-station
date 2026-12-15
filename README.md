@@ -11,7 +11,7 @@ Open the station from the ribbon, then drop in pictures or folders, or choose a 
 - **Smart** is the default. It tries several ways on each picture and keeps the smallest one that still looks the same. [How it decides](docs/compression.md)
 - **Keep the file type** shrinks a PNG as a PNG and a JPEG as a JPEG.
 - **Keep every pixel** saves less and loses nothing.
-- **Convert** turns pictures into WebP, AVIF, JPEG or PNG at the quality you pick. SVG drawings stay drawings unless you ask.
+- **Convert** turns pictures into WebP, AVIF, JPEG or PNG at the quality you pick. SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.io can still open are left alone.
 
 It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
 
@@ -33,7 +33,7 @@ The files stay as they are. If you turn the plugin off, pictures go back to Obsi
 
 ## Edit
 
-Crop, rotate, flip, resize, and adjust light and color. Add arrows, boxes, drawings and text, or cover up something private for good. Save over the picture or as a copy.
+Crop, rotate, flip, resize, and adjust light and color. Add arrows, boxes, drawings and text, or cover up something private. Save over the picture or as a copy. After you cover something, Image Station offers to delete the uncovered original too.
 
 ![The picture editor with a crop frame](docs/images/editor.webp)
 
