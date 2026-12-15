@@ -1,52 +1,181 @@
-import type { PictureEngine, PictureInfo } from "../contracts";
-import { PictureError } from "../contracts";
+import { Platform } from "obsidian";
+import { PictureError, type EngineCallOptions, type PictureEngine, type OptimizeOutcome } from "../contracts";
+import source from "worker:./worker";
+import { dimensions, type Render, type Reply, type Task, type Result } from "./protocol";
 
-/** Stand-in used until the codec engine lands: WebP through a canvas, nothing else. */
-export function createEngine(): PictureEngine {
-	const open = async (bytes: ArrayBuffer): Promise<ImageBitmap> => {
+async function render(request: Render, signal: AbortSignal) {
+	const canvas = createEl("canvas");
+	const colorSpace = request.op === "read" ? request.colorSpace : request.pixels.colorSpace;
+	const ctx = canvas.getContext("2d", { colorSpace });
+	if (!ctx) throw new Error();
+	if (request.op === "write") {
+		canvas.width = request.pixels.width;
+		canvas.height = request.pixels.height;
+		ctx.putImageData(request.pixels, 0, 0);
+		return new Promise<Blob>((resolve, reject) =>
+			canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), request.type, request.quality),
+		);
+	}
+	if (request.op === "scale") {
+		const temp = createEl("canvas");
+		temp.width = request.pixels.width;
+		temp.height = request.pixels.height;
+		temp.getContext("2d", { colorSpace })!.putImageData(request.pixels, 0, 0);
+		canvas.width = request.width;
+		canvas.height = request.height;
+		ctx.imageSmoothingQuality = "high";
+		ctx.drawImage(temp, 0, 0, canvas.width, canvas.height);
+	} else {
+		const image = new Image();
+		const url = URL.createObjectURL(request.blob);
+		const stop = () => image.removeAttribute("src");
+		signal.addEventListener("abort", stop);
 		try {
-			return await createImageBitmap(new Blob([bytes]));
-		} catch {
-			throw new PictureError("This file could not be read as a picture.");
+			image.src = url;
+			await image.decode();
+			signal.throwIfAborted();
+			const width = request.width ?? image.naturalWidth,
+				height = request.height ?? image.naturalHeight;
+			dimensions(width, height, Platform.isMobile);
+			canvas.width = width;
+			canvas.height = height;
+			ctx.drawImage(image, 0, 0, width, height);
+		} finally {
+			signal.removeEventListener("abort", stop);
+			URL.revokeObjectURL(url);
 		}
-	};
-	const info = (bitmap: ImageBitmap, kind: PictureInfo["kind"]): PictureInfo => ({
-		kind,
-		width: bitmap.width,
-		height: bitmap.height,
-		animated: false,
-		transparent: null,
-		hasMetadata: false,
-	});
-	const webp = async (bitmap: ImageBitmap): Promise<Blob> => {
-		const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-		canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-		return canvas.convertToBlob({ type: "image/webp", quality: 0.8 });
-	};
-	return {
-		concurrency: 2,
-		inspect: async (bytes) => info(await open(bytes), "png"),
-		optimize: async (bytes) => {
-			const bitmap = await open(bytes);
-			const before = info(bitmap, "png");
-			const output = new Uint8Array(await (await webp(bitmap)).arrayBuffer());
-			if (output.byteLength >= bytes.byteLength) return { status: "unchanged", reason: "already-small", before };
-			return {
-				status: "optimized",
-				bytes: output,
-				kind: "webp",
-				extension: "webp",
-				before,
-				after: { ...before, kind: "webp" },
-				similarity: null,
-				technique: "WebP",
+	}
+	return ctx.getImageData(0, 0, canvas.width, canvas.height, { colorSpace });
+}
+
+interface Job {
+	task: Task;
+	resolve: (value: Result) => void;
+	reject: (reason: Error) => void;
+	detach: () => void;
+	worker?: Worker;
+}
+
+export function createEngine(): PictureEngine {
+	const mobile = Platform.isMobile;
+	const concurrency = mobile ? 1 : Math.max(1, Math.min(3, Math.floor(navigator.hardwareConcurrency / 2) || 1));
+	let disposed = false,
+		url: string | undefined;
+	const idle: Worker[] = [];
+	let retire: number | undefined;
+	function releaseIdle() {
+		window.clearTimeout(retire);
+		for (const w of idle) w.terminate();
+		idle.length = 0;
+	}
+
+	const pending = new Set<Job>();
+	const active = new Set<Job>();
+	function pump() {
+		while (!disposed && pending.size && active.size < concurrency) {
+			const job = pending.values().next().value!;
+			pending.delete(job);
+			try {
+				url ??= URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+				const worker = idle.pop() ?? new Worker(url);
+				job.worker = worker;
+				active.add(job);
+				const controller = new AbortController();
+				const fail = () =>
+					finish(new PictureError("This picture could not be processed. It may be damaged or too large."));
+				const timer = window.setTimeout(fail, 60000);
+				const detach = job.detach;
+				job.detach = () => {
+					detach();
+					controller.abort();
+					window.clearTimeout(timer);
+					worker.onmessage = worker.onerror = worker.onmessageerror = null;
+				};
+				function finish(value: Result | Error) {
+					if (!active.delete(job)) return;
+					job.detach();
+					if (value instanceof Error) {
+						worker.terminate();
+						job.reject(value);
+					} else {
+						idle.push(worker);
+						// Release WASM heaps after a batch, particularly on memory-constrained devices.
+						window.clearTimeout(retire);
+						retire = window.setTimeout(releaseIdle, mobile ? 5000 : 30000);
+						job.resolve(value);
+					}
+					pump();
+				}
+				worker.onerror = worker.onmessageerror = fail;
+				worker.onmessage = ({ data }: MessageEvent<Reply>) => {
+					if ("render" in data) {
+						void render(data.render, controller.signal)
+							.then((result) => {
+								if (active.has(job)) worker.postMessage({ rendered: result });
+							})
+							.catch(fail);
+					} else finish("error" in data ? new PictureError(data.error) : data.result);
+				};
+				// Structured clone preserves the caller's original for history and subsequent recipes.
+				worker.postMessage({ task: job.task, mobile });
+			} catch {
+				active.delete(job);
+				job.worker?.terminate();
+				job.detach();
+				job.reject(new PictureError("The picture worker could not start."));
+			}
+		}
+	}
+	function cancel(job: Job) {
+		if (!pending.delete(job) && !active.delete(job)) return;
+		job.detach();
+		job.worker?.terminate();
+		job.reject(new DOMException("Cancelled", "AbortError"));
+		pump();
+	}
+	function run<T extends Result>(task: Task, options?: EngineCallOptions): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			const signal = options?.signal;
+			if (disposed || signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+			if (task.op === "encode") {
+				try {
+					dimensions(task.pixels.width, task.pixels.height, mobile);
+				} catch {
+					throw new PictureError("This picture is too large to save safely. Try a smaller copy.");
+				}
+			}
+			if ("bytes" in task && task.bytes.byteLength > (mobile ? 24 : 64) * 1024 * 1024)
+				throw new PictureError("This picture is too large to open safely. Try a smaller copy.");
+			if (pending.size >= 512)
+				throw new PictureError("Too many pictures are waiting. Try again after this batch.");
+			const abort = () => cancel(job);
+			const job: Job = {
+				task,
+				resolve: resolve as Job["resolve"],
+				reject,
+				detach: () => signal?.removeEventListener("abort", abort),
 			};
+			signal?.addEventListener("abort", abort);
+			pending.add(job);
+			pump();
+		});
+	}
+	return {
+		concurrency,
+		inspect: (bytes, _name, o) => run({ op: "inspect", bytes }, o),
+		optimize: async (bytes, name, recipe, o) => {
+			const result = await run<OptimizeOutcome>({ op: "optimize", bytes, recipe }, o);
+			if (result.status === "optimized" && result.kind === "jpeg" && /\.jpeg$/i.test(name))
+				result.extension = "jpeg";
+			return result;
 		},
-		preview: async (bytes) => webp(await open(bytes)),
-		encode: async (pixels) => {
-			const bitmap = await createImageBitmap(pixels);
-			return new Uint8Array(await (await webp(bitmap)).arrayBuffer());
+		preview: (bytes, _name, edge, o) => run({ op: "preview", bytes, edge }, o),
+		encode: (pixels, format, quality, o) => run({ op: "encode", pixels, format, quality }, o),
+		dispose() {
+			disposed = true;
+			for (const job of [...pending, ...active]) cancel(job);
+			releaseIdle();
+			if (url) URL.revokeObjectURL(url);
 		},
-		dispose: () => undefined,
 	};
 }
