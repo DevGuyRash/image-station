@@ -94,7 +94,7 @@ export class HistoryTab extends Component {
 		const before = sum(run.items, "sizeBefore");
 		const after = sum(run.items, "sizeAfter");
 		const facts = [describeDay(run.startedAt)];
-		if (run.action === "optimize" && before > 0) facts.push(`${formatBytes(before)} to ${formatBytes(after)}`);
+		if (before && after && before !== after) facts.push(`${formatBytes(before)} to ${formatBytes(after)}`);
 		if (run.notesUpdated) facts.push(`links updated in ${countNotes(run.notesUpdated)}`);
 		text.createDiv({ cls: "ims-run-facts", text: facts.join(", ") });
 
@@ -146,7 +146,7 @@ export class HistoryTab extends Component {
 			row.createSpan({ cls: "ims-run-state", text: "Original deleted" });
 			return;
 		}
-		if (file && item.hasOriginal && (run.action === "optimize" || run.action === "edit")) {
+		if (file && item.sizeBefore && item.sizeAfter && item.sizeBefore !== item.sizeAfter) {
 			row.createEl("button", { text: "Compare" }).addEventListener("click", () =>
 				new CompareModal(this.plugin, run.id, item, file).open(),
 			);

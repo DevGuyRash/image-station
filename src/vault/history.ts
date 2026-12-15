@@ -390,13 +390,13 @@ export class Ledger implements History {
 							throw new Error(note.file.path + " still has a link to this picture.");
 			}
 		};
-		// Deleting with originals turned off is the one change history cannot bring back.
-		const toTrash = run.action === "delete" && this.settings().originals.keep === "never";
+		// History cannot bring back a picture that leaves while originals are off, or one whose adding is undone.
+		const last = !!run.undoOf || this.settings().originals.keep === "never";
 		for (const [path, item] of leaving) {
 			if (item.currentPath) await this.read(item.currentPath, item.after);
 			const { file } = await this.read(path, item.before);
 			await stillUnlinked();
-			if (toTrash) await this.catalog.app.fileManager.trashFile(file);
+			if (last && item.currentPath === null) await this.catalog.app.fileManager.trashFile(file);
 			else await this.removeVerified(file);
 		}
 	}

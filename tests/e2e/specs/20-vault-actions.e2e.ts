@@ -580,6 +580,19 @@ describe("vault imports and indexing", () => {
 		});
 		expect(result).toEqual({ early: true, action: "add", size: 2, saved: ["pasted.png", "pasted 1.png"] });
 	});
+	it("puts a picture in the trash when its adding is undone, since there may be no other copy", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { actions, history } = (app as Host).plugins.plugins["image-station"];
+			const vault = app.vault as typeof app.vault & { setConfig(key: string, value: string): void };
+			vault.setConfig("trashOption", "local");
+			const pasted = [{ name: "only copy.png", bytes: new Uint8Array([6, 6]).buffer }];
+			const { runId } = await actions.add(pasted, null, { folder: "", sourcePath: "" }).done;
+			const undo = await history.restore(runId!);
+			const bytes = await vault.adapter.readBinary(".trash/only copy.png");
+			return { undo, left: !vault.getFileByPath("only copy.png"), bytes: [...new Uint8Array(bytes)] };
+		});
+		expect(result).toEqual({ undo: { restored: 1, skipped: [] }, left: true, bytes: [6, 6] });
+	});
 	it("keeps working when one history record is damaged", async () => {
 		const id = await browser.executeObsidian(async ({ app }) => {
 			const { actions } = (app as Host).plugins.plugins["image-station"];
