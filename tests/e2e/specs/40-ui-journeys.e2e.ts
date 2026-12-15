@@ -5,6 +5,7 @@ import {
 	createNote,
 	createPicture,
 	digest,
+	menuItems,
 	openNote,
 	openTab,
 	paths,
@@ -119,19 +120,36 @@ describe("the station", () => {
 		await openNote("Look.md");
 		const picture = shownPicture();
 		await picture.waitForDisplayed();
+		const quarter = (await picture.getSize("width")) / 4;
 		await picture.click({ button: "right" });
 		await chooseMenuItem("Picture size");
 		await $(".ims-popover").waitForDisplayed();
 		await press("Small", ".ims-popover");
-		const limit = await browser.execute(() => window.innerHeight * 0.25);
-		await browser.waitUntil(async () => (await picture.getSize("height")) <= limit + 1, {
+		await browser.waitUntil(async () => Math.abs((await picture.getSize("width")) - quarter) < 2, {
 			timeoutMsg: "the preview did not shrink the picture",
 		});
 		expect(await readNote("Look.md")).toContain("![[photo.png|At dusk]]");
 		await press("Save", ".ims-popover");
-		await browser.waitUntil(async () => /!\[\[photo\.png\|At dusk\|[^\]]+\]\]/.test(await readNote("Look.md")));
+		await browser.waitUntil(async () => (await readNote("Look.md")).includes("![[photo.png|At dusk|25%]]"));
 		await browser.pause(300);
-		expect(await shownPicture().getSize("height")).toBeLessThanOrEqual(limit + 1);
+		expect(Math.abs((await shownPicture().getSize("width")) - quarter)).toBeLessThan(2);
+	});
+
+	it("offers the picture menu in callouts and embedded notes, without zooming", async () => {
+		await createPicture("photo.png", 400, 300);
+		await createNote("Inner.md", "![[photo.png]]\n");
+		await createNote("Outer.md", "Start\n\n> [!note] Look\n> ![[photo.png]]\n\n![[Inner]]\n\nEnd\n");
+		for (const mode of ["source", "preview"] as const) {
+			await openNote("Outer.md", mode);
+			const view = mode === "source" ? ".markdown-source-view" : ".markdown-reading-view";
+			for (const place of [".callout", ".markdown-embed"]) {
+				await $(`.workspace-leaf.mod-active ${view} ${place} img`).click({ button: "right" });
+				await $(".menu").waitForDisplayed();
+				expect(await menuItems()).toEqual(expect.arrayContaining(["Picture size", "Edit picture"]));
+				expect(await $(".lightbox").isExisting()).toBe(false);
+				await browser.keys("Escape");
+			}
+		}
 	});
 
 	it("drops the size preview when the pop-up is closed", async () => {
@@ -288,7 +306,7 @@ describe("the station", () => {
 		await press("Rename", ".ims-side");
 		await press("Note name and number", ".modal");
 		await expect($(".ims-rename-row")).toHaveText(expect.stringContaining("Garden 1.png"));
-		await press("Rename", ".modal .setting-item-control");
+		await press("Rename", ".modal");
 		await browser.waitUntil(async () => (await readNote("Garden.md")) === "![[Garden 1.png|Roses]]\n");
 		expect(await paths()).toContain("Garden 1.png");
 	});

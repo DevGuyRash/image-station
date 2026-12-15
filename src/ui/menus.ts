@@ -2,6 +2,7 @@ import { Menu, Notice, TFile, TFolder, type TAbstractFile } from "obsidian";
 import type { OutputFormat, PictureLink, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { openEditor } from "./editor-modal";
+import { countPictures } from "./format";
 import { SizePopover } from "./size-popover";
 
 const CONVERSIONS: { format: OutputFormat; name: string; extensions: string[] }[] = [
@@ -29,21 +30,28 @@ export class PictureMenus {
 		this.plugin.registerDomEvent(
 			doc,
 			"contextmenu",
-			(event) => (this.pointed = this.plugin.display.findPicture(event.target)),
+			(event) => {
+				this.pointed = this.plugin.display.findPicture(event.target);
+				this.onRenderedMenu(event);
+			},
 			{ capture: true },
 		);
-		this.plugin.registerDomEvent(doc, "contextmenu", (event) => this.onReadingMenu(event));
 	}
 
-	/** Reading view gives pictures no Obsidian menu at all, so build the one live preview has. */
-	private onReadingMenu(event: MouseEvent): void {
+	/**
+	 * Right-clicking a picture in reading view, a callout or an embedded note makes Obsidian zoom it or show the menu of
+	 * what surrounds it. This gives it the picture menu live preview has. A left click still zooms.
+	 */
+	private onRenderedMenu(event: MouseEvent): void {
 		const link = this.pointed;
 		if (!link || event.defaultPrevented || !link.element.closest(".markdown-rendered, .markdown-preview-view"))
 			return;
-		const file = this.fileOf(link);
 		event.preventDefault();
+		event.stopPropagation();
 		const menu = new Menu();
-		if (file) this.plugin.app.workspace.trigger("file-menu", menu, file, "link-context-menu");
+		const file = this.fileOf(link);
+		// Fires file-menu, which adds our items along with everyone else's.
+		if (file) this.plugin.app.workspace.handleLinkContextMenu(menu, file.path, link.note.path);
 		else this.addSizeItem(menu, link);
 		menu.showAtMouseEvent(event);
 	}
@@ -103,7 +111,7 @@ export class PictureMenus {
 		menu.addItem((item) =>
 			item
 				.setSection(SECTION)
-				.setTitle(`Optimize ${pictures.length} pictures`)
+				.setTitle(`Optimize ${countPictures(pictures.length)}`)
 				.setIcon("shrink")
 				.onClick(() => this.plugin.openOptimize([...new Set(pictures)])),
 		);

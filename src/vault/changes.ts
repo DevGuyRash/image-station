@@ -7,7 +7,7 @@ export interface Change {
 	to: string | null;
 	before?: string;
 	after?: string;
-	bytes?: ArrayBuffer;
+	bytes?: Blob;
 	incoming?: { path: string; bytes: ArrayBuffer };
 	technique: string;
 	recipe?: Recipe;

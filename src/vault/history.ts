@@ -265,7 +265,7 @@ export class Ledger implements History {
 		if ((await this.disk.read(tmp)) !== data) throw new Error("Could not store picture history. Check free space.");
 		await this.disk.rename(tmp, path);
 	}
-	async commit(action: RunAction, changes: Change[], undoOf?: string, signal?: AbortSignal): Promise<RecordRun> {
+	async commit(action: RunAction, changes: Change[], undoOf?: string): Promise<RecordRun> {
 		const run: RecordRun = {
 			id: crypto.randomUUID(),
 			startedAt: Date.now(),
@@ -298,20 +298,20 @@ export class Ledger implements History {
 		if ((await this.disk.read(ignore)).trim() !== "*") throw new Error("Could not protect the originals folder.");
 		try {
 			for (const [i, c] of changes.entries()) {
-				signal?.throwIfAborted();
-				const data = c.from ? (await this.read(c.from, c.before)).bytes : (c.incoming?.bytes ?? c.bytes!);
+				const bytes = await c.bytes?.arrayBuffer();
+				const data = c.from ? (await this.read(c.from, c.before)).bytes : (c.incoming?.bytes ?? bytes!);
 				const item: Entry = {
 					id: String(i),
 					originalPath: c.from ?? c.incoming?.path ?? c.to!,
 					currentPath: c.to,
 					added: !c.from,
 					before: c.from || c.incoming ? (c.before ?? (await hash(data))) : undefined,
-					after: c.to ? (c.after ?? (await hash(c.bytes ?? data))) : undefined,
+					after: c.to ? (c.after ?? (await hash(bytes ?? data))) : undefined,
 					recipe: c.recipe ? { ...c.recipe } : undefined,
 					technique: c.technique,
 					marks: [],
 					sizeBefore: c.from || c.incoming ? data.byteLength : 0,
-					sizeAfter: c.to ? (c.bytes ?? data).byteLength : 0,
+					sizeAfter: c.to ? (bytes ?? data).byteLength : 0,
 					restored: false,
 					hasOriginal: true,
 				};
@@ -325,13 +325,12 @@ export class Ledger implements History {
 				.map((f) => f.path);
 			const patches = changes.every((c) => c.from === c.to)
 				? []
-				: patchNotes(await this.catalog.notes(signal), changes, run.items, paths);
+				: patchNotes(await this.catalog.notes(), changes, run.items, paths);
 			run.notesUpdated = patches.length;
 			const journal = { run, patches };
-			signal?.throwIfAborted();
 			await this.publish(pending, JSON.stringify(journal));
 			try {
-				await this.apply(journal, changes, signal);
+				await this.apply(journal, changes);
 				await this.publish(record(run.id), JSON.stringify(run));
 			} catch (e) {
 				await this.rollback(journal);
@@ -354,17 +353,16 @@ export class Ledger implements History {
 		this.notify();
 		return structuredClone(run);
 	}
-	private async apply({ run, patches }: Journal, changes: Change[], signal?: AbortSignal) {
+	private async apply({ run, patches }: Journal, changes: Change[]) {
 		const occupied = new Map(run.items.filter((i) => !i.added).map((i) => [i.originalPath, i]));
 		const kept = new Set<string>();
 		for (const [i, c] of changes.entries()) {
-			signal?.throwIfAborted();
 			if (this.stopped) throw new Error("Image Station has stopped.");
 			const item = run.items[i]!;
 			if (!c.to) continue;
 			kept.add(c.to);
 			if (!c.merge) {
-				const data = c.bytes ?? (await this.get(run.id, item));
+				const data = (await c.bytes?.arrayBuffer()) ?? (await this.get(run.id, item));
 				if (!data) throw new Error(changed);
 				const existing = occupied.get(c.to);
 				if (existing) await this.vault.modifyBinary((await this.read(c.to, existing.before)).file, data);
@@ -372,30 +370,29 @@ export class Ledger implements History {
 			}
 			await this.read(c.to, item.after);
 		}
-		signal?.throwIfAborted();
 		for (const patch of patches) await this.writeNote(patch);
-		// Recheck the live editors and any notes created or modified during the write.
-		const revision = this.catalog.revision;
-		if ([...occupied.keys()].some((path) => !kept.has(path))) {
-			for (const note of await this.catalog.notes()) {
-				if (
-					note.refs.some(
-						(ref) => ref.path && occupied.has(ref.path) && !kept.has(ref.path) && !kept.has(ref.target),
-					)
-				)
-					throw new Error(note.file.path + " still has a link to this picture.");
+		const leaving = [...occupied].filter(([path]) => !kept.has(path));
+		if (!leaving.length) return;
+		// Someone may link to a picture while it is being replaced. Other edits must not undo a long run.
+		let checked = -1;
+		const stillUnlinked = async () => {
+			while (checked !== this.catalog.revision) {
+				checked = this.catalog.revision;
+				for (const note of await this.catalog.notes())
+					for (const { path, target } of note.refs)
+						if (path && occupied.has(path) && !kept.has(path) && !kept.has(target))
+							throw new Error(note.file.path + " still has a link to this picture.");
 			}
+		};
+		// Deleting with originals turned off is the one change history cannot bring back.
+		const toTrash = run.action === "delete" && this.settings().originals.keep === "never";
+		for (const [path, item] of leaving) {
+			if (item.currentPath) await this.read(item.currentPath, item.after);
+			const { file } = await this.read(path, item.before);
+			await stillUnlinked();
+			if (toTrash) await this.catalog.app.fileManager.trashFile(file);
+			else await this.removeVerified(file);
 		}
-		for (const [path, item] of occupied)
-			if (!kept.has(path)) {
-				if (item.currentPath) await this.read(item.currentPath, item.after);
-				const { file } = await this.read(path, item.before);
-				if (revision !== this.catalog.revision)
-					throw new Error("Notes changed while saving. Please try again.");
-				await this.removeVerified(file);
-				if (revision !== this.catalog.revision)
-					throw new Error("Notes changed while saving. Please try again.");
-			}
 	}
 	restore(id: string, ids?: string[]): Promise<RestoreResult> {
 		return this.exclusive(async () => {
@@ -412,7 +409,7 @@ export class Ledger implements History {
 					changes.push({
 						from: run.action === "merge" ? null : item.currentPath,
 						to: item.added && !(item.before && run.action === "add") ? null : item.originalPath,
-						bytes: data,
+						bytes: new Blob([data]),
 						before: item.after,
 						technique: "Restored",
 						undo: item,

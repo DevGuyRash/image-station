@@ -338,11 +338,27 @@ describe("vault integration", () => {
 				const second = actions.optimize(files, settings.recipe);
 				second.cancel();
 				const progress = await job.done;
+				const more: import("obsidian").TFile[] = [];
+				for (let i = 0; i < 12; i++)
+					more.push(await v.createBinary("stopped" + i + ".png", new Uint8Array([5]).buffer));
+				const stopped = actions.optimize(more, settings.recipe);
+				stopped.onChange(({ items }) => {
+					if (items.some((item) => item.detail === "Ready to save.")) stopped.cancel();
+				});
+				const { items, runId } = await stopped.done;
+				const finished = items.filter((item) => item.status === "done");
 				return {
 					bounded: peak === Math.min(4, engine.concurrency),
 					statuses: progress.items.map((i) => i.status),
 					newer: new Uint8Array(await v.readBinary(files[0]!))[0],
 					cancelled: (await second.done).items.every((i) => i.status === "cancelled"),
+					keptWhatWasDone:
+						finished.length > 0 &&
+						runId !== null &&
+						finished.every((i) => v.getFileByPath(i.newPath!) && !v.getFileByPath(i.path)),
+					leftTheRest: items
+						.filter((i) => i.status !== "done")
+						.map((i) => i.status === "cancelled" && !!v.getFileByPath(i.path)),
 				};
 			} finally {
 				engine.optimize = original;
@@ -353,7 +369,42 @@ describe("vault integration", () => {
 			statuses: ["failed", "done", "done", "done"],
 			newer: 77,
 			cancelled: true,
+			keptWhatWasDone: true,
+			leftTheRest: expect.arrayContaining([true]),
 		});
+		expect(result.leftTheRest).not.toContain(false);
+	});
+	it("finishes while someone types elsewhere, and stops when they link to a leaving picture", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { actions } = (app as Host).plugins.plugins["image-station"];
+			const v = app.vault;
+			const run = async (name: string, write: (note: import("obsidian").TFile) => Promise<void>) => {
+				const note = await v.create(name + ".md", "");
+				const files: import("obsidian").TFile[] = [];
+				for (let i = 0; i < 6; i++)
+					files.push(await v.createBinary(name + i + ".png", new Uint8Array([i, name.length]).buffer));
+				const remove = v.delete.bind(v);
+				let first = true;
+				v.delete = async (file, force) => {
+					if (first) await write(note);
+					first = false;
+					await remove(file, force);
+				};
+				const outcome = await actions.remove(files).then(
+					() => "removed",
+					(e: Error) => e.message,
+				);
+				v.delete = remove;
+				return { outcome, left: files.filter((file) => v.getFileByPath(file.path)).length };
+			};
+			return {
+				elsewhere: await run("typing", (note) => v.modify(note, "Just words.")),
+				linked: await run("linking", (note) => v.modify(note, "![[linking5.png]]")),
+			};
+		});
+		expect(result.elsewhere).toEqual({ outcome: "removed", left: 0 });
+		expect(result.linked.left).toBe(6);
+		expect(result.linked.outcome).toBe("linking.md still has a link to this picture.");
 	});
 	it("recovers after interruption between source removal and publishing history", async () => {
 		const result = await browser.executeObsidian(async ({ app }) => {

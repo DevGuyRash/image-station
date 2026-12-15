@@ -495,15 +495,23 @@ export class LibraryTab extends Component {
 	}
 
 	private async remove(files: TFile[]): Promise<void> {
-		const used = (this.report?.pictures ?? []).filter(
-			({ file, uses }) => uses.length && this.selected.has(file.path),
-		).length;
+		const used = new Set((this.report?.pictures ?? []).flatMap(({ file, uses }) => (uses.length ? [file] : [])));
+		const unused = files.filter((file) => !used.has(file));
+		const staying = files.length - unused.length;
+		if (!unused.length) {
+			new Notice(
+				staying === 1
+					? "A note still uses this picture. Take it out of the note first."
+					: "Notes still use these pictures. Take them out of the notes first.",
+			);
+			return;
+		}
 		const keeps = this.plugin.settings.originals.keep !== "never";
 		const sure = await confirm(this.plugin.app, {
-			title: `Delete ${countPictures(files.length)}?`,
+			title: `Delete ${countPictures(unused.length)}?`,
 			detail: [
-				used
-					? `${countPictures(used)} still in use. Those notes will show a missing picture.`
+				staying
+					? `${countPictures(staying)} will stay because notes still use ${staying === 1 ? "it" : "them"}.`
 					: "No note uses them.",
 				keeps
 					? "You can put them back from History."
@@ -513,7 +521,7 @@ export class LibraryTab extends Component {
 			destructive: true,
 		});
 		if (!sure) return;
-		await this.act(() => this.plugin.actions.remove(files));
+		await this.act(() => this.plugin.actions.remove(unused));
 	}
 
 	private async act(action: () => Promise<unknown>): Promise<void> {

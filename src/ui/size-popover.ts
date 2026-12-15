@@ -1,17 +1,18 @@
 import { Component, Notice, setIcon } from "obsidian";
 import type { PictureLink, PictureSize } from "../contracts";
+import { PRESETS } from "../display/size";
 import type ImageStation from "../main";
 import { folderLabel } from "./dialogs";
 import { errorText } from "./format";
 import { renderChoice } from "./recipe-panel";
 import { ALIGNMENTS, HEIGHT_UNITS, renderSizeControl, WIDTH_UNITS } from "./sizes-tab";
 
-const PRESETS: { value: string; name: string; size: PictureSize }[] = [
-	{ value: "small", name: "Small", size: { height: { value: 25, unit: "vh" } } },
-	{ value: "medium", name: "Medium", size: { height: { value: 45, unit: "vh" } } },
-	{ value: "large", name: "Large", size: { height: { value: 75, unit: "vh" } } },
-	{ value: "full", name: "Full width", size: { width: { value: 100, unit: "%" } } },
-];
+const NAMES = { small: "Small", medium: "Medium", large: "Large", full: "Full width" };
+const READY_MADE = (Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((value) => ({
+	value,
+	name: NAMES[value],
+	size: { width: { value: PRESETS[value], unit: "%" } } satisfies PictureSize,
+}));
 
 /** Sizes one picture right where it sits in the note. The picture follows along until it is saved or dropped. */
 export class SizePopover extends Component {
@@ -112,10 +113,10 @@ export class SizePopover extends Component {
 		renderChoice(
 			panel,
 			"Ready-made sizes",
-			PRESETS,
-			PRESETS.find((preset) => same(preset.size, size))?.value ?? null,
+			READY_MADE,
+			READY_MADE.find((preset) => same(preset.size, size))?.value ?? null,
 			(value) => {
-				const preset = PRESETS.find((option) => option.value === value);
+				const preset = READY_MADE.find((option) => option.value === value);
 				this.sizeTouched = true;
 				this.change({ ...preset?.size, align: size.align }, true);
 			},

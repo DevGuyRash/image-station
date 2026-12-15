@@ -116,7 +116,8 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 							file.extension.toLowerCase() === result.extension
 								? item.path
 								: reserved.reserve(replaceExtension(item.path, result.extension));
-						const bytes = result.bytes.slice().buffer;
+						// A Blob can leave memory while a large folder waits for its turn to be saved.
+						const bytes = new Blob([result.bytes.slice()]);
 						item.detail = "Ready to save.";
 						changes.set(i, {
 							from: item.path,
@@ -133,7 +134,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						notify();
 					}
 				});
-				if (signal.aborted) return;
+				// Stopping keeps the pictures that are already compressed.
 				for (const [i, c] of changes) {
 					try {
 						await history.read(c.from!, c.before);
@@ -143,15 +144,15 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						items[i]!.detail = message(e);
 					}
 				}
-				if (!changes.size || signal.aborted) return;
-				const run = await history.commit("optimize", [...changes.values()], undefined, signal);
+				if (!changes.size) return;
+				const run = await history.commit("optimize", [...changes.values()]);
 				progress.runId = run.id;
 				progress.notesUpdated = run.notesUpdated;
 				for (const [i, c] of changes) {
 					Object.assign(items[i]!, {
 						status: "done",
 						newPath: c.to,
-						sizeAfter: c.bytes!.byteLength,
+						sizeAfter: c.bytes!.size,
 						detail: c.technique,
 					});
 					notify();
@@ -226,7 +227,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		const incoming = applied
 			? { path: replaceExtension(to, input.name.split(".").pop()!), bytes: input.bytes }
 			: undefined;
-		return { from: null, to, bytes, technique, recipe: applied, incoming };
+		return { from: null, to, bytes: new Blob([bytes]), technique, recipe: applied, incoming };
 	}
 	async function download({ url, file }: WebPicture, index: number, recipe: Recipe | null, reserved: Names) {
 		const parsed = new URL(url);
@@ -315,7 +316,9 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				valid(file);
 				const target = replaceExtension(file.path, extension);
 				const to = asCopy || target !== file.path ? names().reserve(target) : target;
-				await history.commit("edit", [{ from: asCopy ? null : file.path, to, bytes, technique: "Edited" }]);
+				await history.commit("edit", [
+					{ from: asCopy ? null : file.path, to, bytes: new Blob([bytes]), technique: "Edited" },
+				]);
 				return vault.getFileByPath(to)!;
 			}),
 		add: (pictures, recipe, where) =>

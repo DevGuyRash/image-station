@@ -106,8 +106,9 @@ export async function openNote(path: string, mode: "preview" | "source" = "previ
 	);
 }
 
-/** The picture inside the active note. */
-export const shownPicture = (): ReturnType<typeof $> => $(".workspace-leaf.mod-active .internal-embed img");
+/** The picture in the active note's reading view. Obsidian keeps a hidden editor with its own copy in the same tab. */
+export const shownPicture = (): ReturnType<typeof $> =>
+	$(".workspace-leaf.mod-active .markdown-preview-view .internal-embed img");
 
 export async function chooseMenuItem(title: string): Promise<void> {
 	const item = $(`//*[contains(@class,"menu-item-title") and normalize-space()="${title}"]`);

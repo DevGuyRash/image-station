@@ -1,11 +1,8 @@
 import type { PictureSize, SizeRule, SizeValue } from "../contracts";
 
-const presets = new Map([
-	["small", 25],
-	["medium", 50],
-	["large", 75],
-	["full", 100],
-]);
+/** Words for a share of the width a picture has in its note. */
+export const PRESETS = { small: 25, medium: 50, large: 75, full: 100 };
+const presets = new Map(Object.entries(PRESETS));
 
 function dimension(text: string, pixels = false): SizeValue | undefined {
 	const match = /^(\d+(?:\.\d+)?|\.\d+)(px|%|vh|vw|vmin|vmax|em|rem)?$/.exec(text);
