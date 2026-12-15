@@ -76,3 +76,23 @@ test("table escapes are outside the link target", () => {
 		["a.png"],
 	);
 });
+
+test("clickable images and nested captions each expose their own picture target", () => {
+	const text = "[![caption](inside.png)](https://example.org) ![a [caption] here](nested.png)";
+	assert.deepEqual(
+		links(text).map((l) => l.raw),
+		["inside.png", "nested.png"],
+	);
+});
+
+test("single-quoted properties escape apostrophes in plain and wiki targets", () => {
+	const text = "---\ncover: 'start.png'\nlink: '[[start.png|lake]]'\n---\n";
+	assert.deepEqual(
+		links(text).map((link) => retarget(link, "note.md", "Sam's lake.png", true)),
+		["Sam''s lake.png", "Sam''s lake.png"],
+	);
+	assert.deepEqual(
+		links(text.replaceAll("start.png", "Sam''s lake.png")).map((link) => link.target),
+		["Sam's lake.png", "Sam's lake.png"],
+	);
+});

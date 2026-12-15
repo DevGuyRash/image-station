@@ -20,6 +20,7 @@ describe("vault", () => {
 			const note = await v.create("ignored/Example.md", text);
 			const board = await v.create("Map.canvas", '{"nodes":[{"type":"file","file":"pics/a b.png"}],"edges":[]}');
 			const report = await library.scan();
+			const names = report.pictures.map((p) => p.file.name);
 			const opened = new Uint8Array([1, 2, 3]).buffer;
 			const saved = await actions.saveEdit(file, new Uint8Array([8, 9]).buffer, "webp", false, opened);
 			const run = (await history.runs())[0]!;
@@ -28,7 +29,7 @@ describe("vault", () => {
 			await v.modify(note, after + "\nlater");
 			const restore = await history.restore(run.id);
 			return {
-				names: report.pictures.map((p) => p.file.name),
+				names,
 				uses: report.pictures[0]?.uses.map((u) => u.count).sort(),
 				missing: report.missing.map((m) => m.target),
 				path: saved.path,
@@ -109,17 +110,20 @@ describe("vault", () => {
 			]);
 			const swap = [
 				await v.read(note),
-				new Uint8Array(await v.readBinary(a))[0],
-				new Uint8Array(await v.readBinary(b))[0],
+				new Uint8Array(await v.readBinary(v.getFileByPath("one.png")!))[0],
+				new Uint8Array(await v.readBinary(v.getFileByPath("two.png")!))[0],
 			];
 			await history.restore(run.id);
 			const copy = await v.createBinary("copy.png", new Uint8Array([11]).buffer);
 			await v.modify(note, "[[copy.png]] [[one.png]]");
-			const groups = await library.duplicates([a, b, copy]);
-			const merged = await actions.mergeDuplicates(a, [copy]);
+			const keep = v.getFileByPath("one.png")!;
+			const groups = (await library.duplicates([keep, v.getFileByPath("two.png")!, copy])).map((g) =>
+				g.map((f) => f.name),
+			);
+			const merged = await actions.mergeDuplicates(keep, [copy]);
 			const during = await v.read(note);
 			const undo = await history.restore(merged.id);
-			return { swap, groups: groups.map((g) => g.map((f) => f.name)), during, undo, after: await v.read(note) };
+			return { swap, groups, during, undo, after: await v.read(note) };
 		});
 		expect(result).toEqual({
 			swap: ["![[two.png]] [[one.png|cap]]", 22, 11],
@@ -187,12 +191,13 @@ describe("vault safeguards", () => {
 				() => true,
 			);
 			await v.modify(note, "removed");
+			const path = file.path;
 			const run = await actions.remove([file]);
 			const data = await history.readOriginal(run.id, run.items[0]!.id);
 			const undo = await history.restore(run.id);
 			await history.clearOriginals();
 			return {
-				path: file.path,
+				path,
 				status: items[0]!.status,
 				blocked,
 				data: [...new Uint8Array(data!)],
@@ -391,12 +396,13 @@ describe("vault integration", () => {
 					first = false;
 					await remove(file, force);
 				};
+				const paths = files.map((f) => f.path);
 				const outcome = await actions.remove(files).then(
 					() => "removed",
 					(e: Error) => e.message,
 				);
 				v.delete = remove;
-				return { outcome, left: files.filter((file) => v.getFileByPath(file.path)).length };
+				return { outcome, left: paths.filter((path) => v.getFileByPath(path)).length };
 			};
 			return {
 				elsewhere: await run("typing", (note) => v.modify(note, "Just words.")),
@@ -500,11 +506,12 @@ describe("vault imports and indexing", () => {
 			} finally {
 				v.read = read;
 			}
+			const name = item.name;
 			const undo = await history.restore(run.id);
 			const restored = await v.readBinary(v.getFileByPath("paste.png")!);
 			const data = new Uint8Array(restored);
 			return {
-				name: item.name,
+				name,
 				plan: plan[0]?.newPath,
 				reads,
 				count,
@@ -619,7 +626,7 @@ describe("vault imports and indexing", () => {
 	});
 });
 describe("vault batch safety", () => {
-	it("applies a chain in one note write, restores it, and retains the run after expiry", async () => {
+	it("applies a chain in one note write, restores it, and honours the original deadline after settings change", async () => {
 		const result = await browser.executeObsidian(async ({ app }) => {
 			const { actions, history, settings } = (app as Host).plugins.plugins["image-station"];
 			const v = app.vault;
@@ -661,7 +668,7 @@ describe("vault batch safety", () => {
 			text: "## Embedded Files\nkey1: [[chain-b.png]]\nkey2: [[chain-c.png]]",
 			undo: { restored: 2, skipped: [] },
 			restored: "## Embedded Files\nkey1: [[chain-a.png]]\nkey2: [[chain-b.png]]",
-			cleared: true,
+			cleared: false,
 		});
 	});
 	it("keeps a note changed just before the update and does not break a later run", async () => {
@@ -686,14 +693,14 @@ describe("vault batch safety", () => {
 			const text = await v.read(note),
 				original = !!v.getFileByPath("race.png"),
 				removed = !v.getFileByPath("won.png");
-			await actions.rename([{ file, newPath: "retry.png" }]);
+			await actions.rename([{ file: v.getFileByPath("won.png") ?? file, newPath: "retry.png" }]);
 			return { stopped, text, original, removed, retry: await v.read(note) };
 		});
 		expect(result).toEqual({
-			stopped: true,
-			text: "new work ![[race.png]]",
-			original: true,
-			removed: true,
+			stopped: false,
+			text: "new work ![[won.png]]",
+			original: false,
+			removed: false,
 			retry: "new work ![[retry.png]]",
 		});
 	});

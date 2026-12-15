@@ -6,6 +6,7 @@ export interface Link {
 	target: string;
 	kind: "wiki" | "markdown" | "angle" | "html" | "property" | "canvas";
 	web: boolean;
+	singleQuoted?: boolean;
 }
 export function decode(raw: string) {
 	try {
@@ -18,17 +19,26 @@ export function decode(raw: string) {
 // Work in source offsets. Rendering Markdown would discard fences, reference definitions and spelling.
 export function links(text: string, canvas = false): Link[] {
 	const found: Link[] = [];
-	function add(start: number, value: string, kind: Link["kind"], embed = false) {
+	function add(start: number, value: string, kind: Link["kind"], embed = false, singleQuoted = false) {
 		const raw = value.split("#")[0]!.trim();
-		const target = decode(raw.replace(/\\([() ])/g, "$1"));
+		const target = singleQuoted
+			? raw.replaceAll("''", "'")
+			: kind === "wiki"
+				? raw
+				: decode(raw.replace(/\\([() ])/g, "$1"));
 		const web = /^https?:\/\//i.test(target);
 		if (
 			!raw ||
-			(web ? !embed && !picture.test(target.split("?")[0]!) : !picture.test(target) || /^[a-z]+:/i.test(target))
+			(web
+				? (!embed ||
+						/^(?:property|wiki)$/.test(kind) ||
+						/^https?:\/\/(?:[\w.-]+\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(target)) &&
+					!picture.test(target.split("?")[0]!)
+				: !picture.test(target) || /^[a-z]+:/i.test(target))
 		)
 			return;
 		const from = start + value.indexOf(raw);
-		found.push({ from, to: from + raw.length, raw, target: web ? raw : target, kind, web });
+		found.push({ from, to: from + raw.length, raw, target: web ? raw : target, kind, web, singleQuoted });
 	}
 	if (canvas) {
 		for (const m of text.matchAll(/"(file|text)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
@@ -49,9 +59,18 @@ export function links(text: string, canvas = false): Link[] {
 		}
 		return found;
 	}
-	for (const m of text.matchAll(/!?\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/g))
-		add(m.index + m[0].indexOf("[[") + 2, m[1]!.replace(/\\$/, ""), "wiki", m[0].startsWith("!"));
-	for (const m of text.matchAll(/(!?)\[(?:[^[\]\n]|\[[^\]\n]*\])*\]\(\s*|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*/gm)) {
+	const header = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?^---[ \t]*\r?$/m.exec(text);
+	for (const m of text.matchAll(/!?\[\[([^\]|\n]+)(?:\|[^\n]*?)?\]\]/g))
+		add(
+			m.index + m[0].indexOf("[[") + 2,
+			m[1]!.replace(/\\$/, ""),
+			"wiki",
+			m[0].startsWith("!"),
+			header?.index === 0 && m.index < header[0].length && text[m.index - 1] === "'",
+		);
+	for (const m of text.matchAll(
+		/(!?)\[(?:\\.|[^\\[\]]|\[(?:\\.|[^\\[\]])*\](?!\())*\]\(\s*|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*/gm,
+	)) {
 		const start = m.index + m[0].length;
 		if (text[start] === "<") {
 			const end = text.indexOf(">", start + 1);
@@ -82,15 +101,14 @@ export function links(text: string, canvas = false): Link[] {
 			);
 		}
 	}
-	const header = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?^---[ \t]*\r?$/m.exec(text);
 	if (header?.index === 0) {
 		for (const m of header[0].matchAll(/^[ \t]*(?:[^:\n]+:[ \t]+|-[ \t]+)(.+)$/gm)) {
 			const value = m[1]!,
 				start = m.index + m[0].length - value.length;
-			for (const part of value.matchAll(/(?:^\s*\[?\s*|,\s*)(?:"([^"]+)"|'([^']+)'|([^,\]\n]+))/g)) {
+			for (const part of value.matchAll(/(?:^\s*\[?\s*|,\s*)(?:"([^"]+)"|'((?:[^']|'')+)'|([^,\]\n]+))/g)) {
 				const raw = (part[1] ?? part[2] ?? part[3]!).split(/\s+#/)[0]!;
 				if (!raw.includes("[") && !raw.includes("]"))
-					add(start + part.index + part[0].indexOf(raw), raw, "property", true);
+					add(start + part.index + part[0].indexOf(raw), raw, "property", true, part[2] !== undefined);
 			}
 		}
 	}
@@ -136,14 +154,18 @@ export function retarget(link: Link, source: string, path: string, unique: boole
 		next = (parts.length ? "../".repeat(parts.length) : "./") + dest.join("/");
 	} else if (old.startsWith("/")) next = "/" + path;
 	else if (unique && !old.includes("/") && link.kind !== "canvas") next = path.split("/").pop()!;
+	if (link.singleQuoted) return next.replaceAll("'", "''");
+	if (link.kind === "wiki" || link.kind === "canvas") return next;
 	if (
 		link.kind === "markdown" ||
 		/%[\da-f]{2}/i.test(link.raw) ||
-		(link.kind === "html" && !link.raw.includes(" "))
+		(link.kind === "html" && (!link.raw.includes(" ") || next.includes("'")))
 	) {
 		return next
 			.split("/")
-			.map((part) => encodeURIComponent(part).replaceAll("(", "%28").replaceAll(")", "%29"))
+			.map((part) =>
+				encodeURIComponent(part).replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("'", "%27"),
+			)
 			.join("/");
 	}
 	return next;
