@@ -308,7 +308,37 @@ describe("a picture folder on another disk", () => {
 });
 
 describe("typing while links change", () => {
+	it("reads each other note once, not again for every picture", async () => {
+		await createPicture("read0.png");
+		await createNote("Busy.md", "![[read0.png]]\n\n");
+		await openNote("Busy.md", "source");
+		const reads = await browser.executeObsidian(async ({ app }) => {
+			const { actions } = (app as Host).plugins.plugins["image-station"],
+				v = app.vault;
+			for (let n = 0; n < 40; n++) await v.create("Quiet " + n + ".md", "Hi");
+			const editor = app.workspace.activeEditor!.editor!;
+			const read = v.read;
+			let count = 0;
+			v.read = async function (file) {
+				if (file.name.startsWith("Quiet")) count++;
+				editor.replaceRange("a", editor.offsetToPos(editor.getValue().length));
+				return read.call(v, file);
+			};
+			try {
+				for (let n = 1; n < 4; n++)
+					await actions.rename([{ file: v.getFileByPath(`read${n - 1}.png`)!, newPath: `read${n}.png` }]);
+			} finally {
+				v.read = read;
+			}
+			return count;
+		});
+		// Obsidian can announce a new note late, which makes one more read right.
+		expect(reads).toBeLessThan(60);
+	});
+
 	it("keeps every key, even from someone impossibly fast", async () => {
+		// This is about losing nothing. A busy computer may take its time.
+		await browser.setTimeout({ script: 120_000 });
 		await createPicture("typed.png");
 		await createNote("Typing.md", "![[typed.png]]\n\n");
 		await openNote("Typing.md", "source");

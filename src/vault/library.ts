@@ -85,11 +85,11 @@ export class Catalog implements Library {
 	async note(file: TFile, fresh = false): Promise<Note> {
 		const open = this.editor(file);
 		const cached = this.cache.get(file),
-			version = this.revision;
+			version = this.revisions.get(file);
 		const text =
 			open?.editor.getValue() ?? (!fresh ? cached?.text : undefined) ?? (await this.app.vault.read(file));
 		const parsed = cached?.text === text ? cached.links : links(text, file.extension === "canvas");
-		if (!open && version === this.revision) this.cache.set(file, { text, links: parsed });
+		if (!open && version === this.revisions.get(file)) this.cache.set(file, { text, links: parsed });
 		const refs = parsed.map((link) => ({ ...link, path: this.resolve(link, file.path)?.path }));
 		const unknown = new Map<string, number>();
 		const cache = this.app.metadataCache;
