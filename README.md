@@ -11,7 +11,7 @@ Open the station from the ribbon, then drop in pictures or folders, or choose a 
 Two choices decide what happens, and they work together.
 
 - **File type.** **Best for each** tries several types on every picture and keeps the smallest that still looks the same. **Keep as is** shrinks a PNG as a PNG and a JPEG as a JPEG. Or turn everything into **WebP**, **AVIF**, **JPEG** or **PNG**.
-- **Detail to keep.** From **Every pixel**, which saves less and loses nothing, through **Highest** and **Balanced** to **Smallest**. With one of the named types you can set a quality number instead. [How it decides](docs/compression.md)
+- **Detail to keep.** From **Every pixel**, which saves less and loses nothing unless you also scale the picture down, through **Highest** and **Balanced** to **Smallest**. With one of the named types you can set a quality number instead. [How it decides](docs/compression.md)
 
 If one picture needs something else, select it and choose **Only this one**. It keeps its own settings while you change the rest, until you let it follow the shared ones again.
 
@@ -21,7 +21,7 @@ SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.
 
 Rest the pointer on any button to see what it does.
 
-It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
+It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. Pictures turned into AVIF always lose them. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
 
 You do not have to open the station. Right-click a picture or a folder to optimize it on the spot, or turn on **Optimize pictures as I add them** in the settings to shrink what you paste or drop into a note.
 

@@ -35,7 +35,11 @@ const TYPES: Choice<Type>[] = [
 ];
 
 const DETAILS: Choice<Detail>[] = [
-	{ value: "every-pixel", name: "Every pixel", detail: "Nothing in the picture changes. Saves less." },
+	{
+		value: "every-pixel",
+		name: "Every pixel",
+		detail: "Each pixel stays exactly as it is, unless you scale the picture down. Saves less.",
+	},
 	{ value: "highest", name: "Highest", detail: "Holds up when you zoom in." },
 	{ value: "balanced", name: "Balanced", detail: "Looks the same at normal size." },
 	{ value: "smallest", name: "Smallest", detail: "Smallest files. Slightly soft if you look closely." },
@@ -151,15 +155,23 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	renderPicker(edge.controlEl, "Longest side", edges, current, (value) =>
 		change({ maxEdge: value ? Number(value) : null }),
 	);
+	const cannot = target === "avif";
 	const camera = new Setting(more)
 		.setName("Keep camera details")
-		.setDesc("Date, camera and location. Off removes them, which is safer for pictures you share.");
+		.setDesc(
+			cannot
+				? "Date, camera and location. Pictures turned into AVIF lose them."
+				: "Date, camera and location. Off removes them, which is safer for pictures you share.",
+		);
 	renderToggle(
 		camera,
-		recipe.keepMetadata,
-		"On keeps them in the file. Off removes them, also from pictures that cannot get any smaller.",
+		recipe.keepMetadata && !cannot,
+		cannot
+			? "AVIF files made here cannot hold camera details. Pick another file type to keep them."
+			: "On keeps them in the file. Off removes them, also from pictures that cannot get any smaller.",
 		(keepMetadata) => change({ keepMetadata }),
 	);
+	camera.setDisabled(cannot);
 	mark(camera, "map-pin", "orange");
 }
 

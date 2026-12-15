@@ -2,7 +2,7 @@ import { Component, debounce, Notice, Platform, setIcon, type TFile } from "obsi
 import type { JobItem, Recipe, Trial } from "../contracts";
 import type ImageStation from "../main";
 import { sameRecipe } from "../recipe";
-import { detailsLeft } from "../words";
+import { detailsLeft, wayBack } from "../words";
 import { actionButton, icon, paintBar, redraw, renderChange, renderChoice, renderKind, tip } from "./controls";
 import { chooseFolder } from "./dialogs";
 import { picturesFrom } from "./drops";
@@ -44,6 +44,10 @@ export class OptimizeTab extends Component {
 	private summary!: HTMLElement;
 	private summaryButtons!: HTMLElement;
 	private recipe!: HTMLElement;
+	private scope!: HTMLElement;
+	private choices!: HTMLElement;
+	/** A slider is moving, and drawing it again would take it out of someone's hand. */
+	private sliding = false;
 	private actions!: HTMLElement;
 	private stage!: CompareStage;
 	private verdict!: HTMLElement;
@@ -88,6 +92,8 @@ export class OptimizeTab extends Component {
 		this.stage = new CompareStage(bench);
 		this.verdict = bench.createDiv({ cls: "ims-verdict", attr: { "aria-live": "polite" } });
 		this.recipe = bench.createDiv({ cls: "ims-recipe" });
+		this.scope = this.recipe.createDiv({ cls: "ims-scope" });
+		this.choices = this.recipe.createDiv({ cls: "ims-recipe-choices" });
 		this.actions = bench.createDiv({ cls: "ims-run" });
 
 		this.registerEvent(station.on("queue", () => this.renderQueue()));
@@ -303,6 +309,10 @@ export class OptimizeTab extends Component {
 		row.size.setText(
 			status === "changed" ? `${formatBytes(before)} to ${formatBytes(after)}` : formatBytes(before),
 		);
+		const change = station.items
+			? "What it weighed, and what it weighs now."
+			: "What it weighs, and what it would.";
+		tip(row.size, status === "changed" ? change : "What it weighs now.");
 		paintBar(row.bar, before, after, this.widest);
 		row.foot.empty();
 		if (status === "changed") renderChange(row.foot, before, after);
@@ -443,12 +453,13 @@ export class OptimizeTab extends Component {
 		const open = standings.filter(({ status }) => status === "unknown").length;
 		const known = standings.length - open;
 		const facts = this.summary.createDiv({ cls: "ims-total-facts" });
-		facts.createSpan({
+		const size = facts.createSpan({
 			cls: "ims-total-size",
 			text:
 				`${countPictures(standings.length)}, ${formatBytes(before)}` +
 				(open || after === before ? "" : ` to ${formatBytes(after)}`),
 		});
+		tip(size, "What the whole list weighs, and what it would after optimizing.");
 		if (known && !open) renderChange(facts, before, after);
 		const bar = this.summary.createDiv({ cls: "ims-bar is-total" });
 		paintBar(bar, before, after, Math.max(before, after, 1));
@@ -475,15 +486,18 @@ export class OptimizeTab extends Component {
 		const { station } = this.plugin;
 		const picture = station.items ? null : this.picture;
 		const alone = this.alone && picture !== null;
-		redraw(this.recipe, () => {
-			if (picture && (station.count > 1 || station.hasOwn(picture))) this.renderScope(picture, alone);
-			const recipe = alone ? station.recipeFor(picture) : station.recipe;
-			renderRecipe(this.recipe, recipe, (change) => {
-				station.setRecipe(change, alone ? picture : undefined);
-				if (redraws(change)) this.renderRecipe();
-			});
-		});
 		this.recipe.toggleClass("is-own", alone);
+		const scoped = picture !== null && (station.count > 1 || station.hasOwn(picture));
+		this.scope.toggle(scoped);
+		redraw(this.scope, () => scoped && this.renderScope(picture, alone));
+		if (this.sliding) return;
+		redraw(this.choices, () =>
+			renderRecipe(this.choices, alone ? station.recipeFor(picture) : station.recipe, (change) => {
+				this.sliding = !redraws(change);
+				station.setRecipe(change, alone ? picture : undefined);
+				this.sliding = false;
+			}),
+		);
 	}
 
 	/** Who the choices below are for: everyone, or only the picture on the stage. */
@@ -491,7 +505,7 @@ export class OptimizeTab extends Component {
 		const { station } = this.plugin;
 		const own = station.hasOwn(picture);
 		const others = station.ownCount;
-		const box = this.recipe.createDiv({ cls: "ims-scope" });
+		const box = this.scope;
 		const head = box.createDiv({ cls: "ims-group-head" });
 		icon(head, "sliders-horizontal", "pink");
 		head.createSpan({ text: "Who these settings are for" });
@@ -539,12 +553,12 @@ export class OptimizeTab extends Component {
 				() => {
 					this.alone = false;
 					station.share(picture);
-					this.renderRecipe();
 				},
 			);
 	}
 
 	private onRecipe(): void {
+		this.renderRecipe();
 		this.renderProgress();
 		if (!this.plugin.station.items) this.tryLater();
 	}
@@ -552,7 +566,7 @@ export class OptimizeTab extends Component {
 	private renderActions(): void {
 		const { station, settings } = this.plugin;
 		const usual = sameRecipe(station.recipe, settings.recipe);
-		const state = [station.busy, station.finished, station.count, this.alone, usual].join();
+		const state = [station.busy, station.finished, station.count, this.alone, usual, wayBack(settings)].join();
 		if (!changedState(this.actions, state)) return;
 		redraw(this.actions, () => {
 			if (station.busy)
@@ -571,7 +585,7 @@ export class OptimizeTab extends Component {
 					{
 						icon: "shrink",
 						text: station.count ? `Optimize ${countPictures(station.count)}` : "Optimize",
-						detail: "Saves the new files and updates your notes. History can put everything back.",
+						detail: `Saves the new files and updates your notes. ${wayBack(settings)}`,
 						cls: "mod-cta",
 					},
 					() => void this.start(),
@@ -703,7 +717,7 @@ export class OptimizeTab extends Component {
 			),
 			scaled ? `scaled to ${outcome.after.width} × ${outcome.after.height} pixels` : "",
 		];
-		const warning = detailsLeft(outcome.after, recipe);
+		const warning = detailsLeft(outcome.after, recipe, outcome.before);
 		this.verdict.createSpan({ text: facts.filter(Boolean).join(", ") + (warning && `. ${warning}`) });
 	}
 

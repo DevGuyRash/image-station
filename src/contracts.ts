@@ -347,7 +347,7 @@ export interface Display {
 	findPicture(target: EventTarget | null): PictureLink | null;
 	/** Rewrites the size in the link that produced this element. Null removes it. Keeps captions. */
 	setLinkSize(link: PictureLink, size: PictureSize | null): Promise<void>;
-	/** Shows a size without saving it; null ends the preview. */
+	/** Shows a size without saving it; null ends the preview. What it leaves out stays as the note or folder has it. */
 	preview(element: HTMLElement, size: PictureSize | null): void;
 	dispose(): void;
 }

@@ -3,7 +3,7 @@ import type { Align, SizeRule, SizeUnit, SizeValue } from "../contracts";
 import type ImageStation from "../main";
 import { chooseFolder, folderLabel } from "./dialogs";
 import { countPictures } from "./format";
-import { actionButton, icon, renderChoice, renderPicker, tip, type Choice, type Tone } from "./controls";
+import { actionButton, icon, redraw, renderChoice, renderPicker, tip, type Choice, type Tone } from "./controls";
 import { createThumb, isDrawable } from "./thumb";
 
 export interface Unit extends Choice<SizeUnit> {
@@ -112,15 +112,18 @@ export class SizesTab extends Component {
 
 	private render(): void {
 		if (this.cards) this.removeChild(this.cards);
-		this.cards = this.addChild(new Component());
-		this.root.empty();
+		const cards = (this.cards = this.addChild(new Component()));
+		redraw(this.root, () => this.renderRules(cards));
+	}
+
+	private renderRules(cards: Component): void {
 		const intro = this.root.createDiv({ cls: "ims-sizes-intro" });
 		intro.createDiv({ text: "Decide how big pictures look in your notes. The files are not changed." });
 		intro.createDiv({
 			cls: "ims-row-note",
 			text: "A size set on one picture wins over these. When two folders fit, the deeper one wins.",
 		});
-		for (const rule of this.rules) this.renderRule(rule, this.cards);
+		for (const rule of this.rules) this.renderRule(rule, cards);
 		const buttons = this.root.createDiv({ cls: "ims-sizes-add" });
 		if (!this.rules.some(({ folder }) => folder === ""))
 			actionButton(
@@ -151,11 +154,11 @@ export class SizesTab extends Component {
 		const picture = new WindowSketch(card.createDiv({ cls: "ims-rule-sketch" }), this.plugin);
 		const reach = debounce(() => void this.showReach(rule, footer, picture), 300, true);
 		owner.register(() => reach.cancel());
-		const changed = (redraw = false) => {
+		const changed = (again = false) => {
 			picture.draw(rule);
 			this.save();
 			reach();
-			if (redraw) {
+			if (again) {
 				this.save.run();
 				this.render();
 			}

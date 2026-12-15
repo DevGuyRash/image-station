@@ -1,5 +1,5 @@
 import { Menu, Notice, setIcon, setTooltip, type Setting } from "obsidian";
-import { describeChange } from "./format";
+import { describeChange, formatBytes } from "./format";
 
 /** One of Obsidian's palette colours, so a theme decides what each looks like. */
 export type Tone = "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "purple" | "pink" | "faint";
@@ -108,7 +108,10 @@ export function renderPicker<T extends string>(
 	chosen: T,
 	choose: (value: T) => void,
 ): HTMLButtonElement {
-	const button = parent.createEl("button", { cls: "ims-picker", attr: { "aria-haspopup": "menu" } });
+	const button = parent.createEl("button", {
+		cls: "ims-picker",
+		attr: { "aria-haspopup": "menu", "aria-expanded": "false" },
+	});
 	const label = button.createSpan({ cls: "ims-picker-label" });
 	icon(button, "chevrons-up-down");
 	const show = (value: T) => {
@@ -135,6 +138,9 @@ export function renderPicker<T extends string>(
 						choose(value);
 					}),
 			);
+		// Says that the next press or Escape belongs to the menu, which lives outside the panel its button is in.
+		button.setAttribute("aria-expanded", "true");
+		menu.onHide(() => button.setAttribute("aria-expanded", "false"));
 		const { left, bottom, width } = button.getBoundingClientRect();
 		menu.showAtPosition({ x: left, y: bottom + 4, width, overlap: true }, button.doc);
 	});
@@ -157,6 +163,7 @@ export function renderChange(parent: HTMLElement, before: number, after: number)
 	const chip = parent.createSpan({ cls: "ims-change", attr: { "data-change": change } });
 	icon(chip, ARROWS[change]);
 	chip.createSpan({ text: describeChange(before, after) });
+	tip(chip, `From ${formatBytes(before)} to ${formatBytes(after)}.`);
 	return chip;
 }
 

@@ -142,6 +142,25 @@ describe("the station", () => {
 		expect(Math.abs((await shownPicture().getSize("width")) - quarter)).toBeLessThan(2);
 	});
 
+	it("keeps the size pop-up open while a unit is picked from its menu", async () => {
+		await createPicture("photo.png", 1600, 1200);
+		await createNote("Look.md", "![[photo.png]]\n");
+		await openNote("Look.md");
+		await shownPicture().waitForDisplayed();
+		await openPictureMenu(shownPicture());
+		await chooseMenuItem("Picture size");
+		await press("Small", ".ims-popover");
+		await $(".ims-popover .ims-picker").click();
+		const pixels = $(`//*[contains(@class,"ims-menu-name") and text()="pixels"]`);
+		await pixels.waitForDisplayed();
+		await browser.pause(400);
+		await pixels.click();
+		await press("Save", ".ims-popover");
+		await browser.waitUntil(async () => /!\[\[photo\.png\|600(px)?\]\]/.test(await readNote("Look.md")), {
+			timeoutMsg: "the size in pixels was not written to the link",
+		});
+	});
+
 	it("leaves a picture where its link puts it when only the size changes", async () => {
 		await createPicture("Tall/tall.png", 600, 1800);
 		await createNote("Look.md", "![[tall.png|right]]\n");
@@ -194,6 +213,48 @@ describe("the station", () => {
 		await browser.keys("Escape");
 		await browser.waitUntil(async () => (await picture.getSize("height")) === before);
 		expect(await readNote("Look.md")).toBe("![[photo.png]]\n");
+	});
+
+	it("shows a size only while the pointer is on it, then the size the folder gives", async () => {
+		await createPicture("Small/photo.png", 200, 150);
+		await createNote("Look.md", "![[photo.png]]\n");
+		await withPlugin(async (plugin) => {
+			plugin.addSizeRule("Small");
+			plugin.settings.sizeRules.at(-1)!.size = { width: { value: 80, unit: "%" } };
+			await plugin.saveSettings();
+		});
+		await openNote("Look.md");
+		const width = () => shownPicture().getSize("width");
+		const reaches = (wanted: number) =>
+			browser.waitUntil(async () => (await width()) === wanted, {
+				timeoutMsg: `the picture did not become ${wanted} pixels wide`,
+			});
+		await shownPicture().waitForDisplayed();
+		await reaches(200);
+		await openPictureMenu(shownPicture());
+		await chooseMenuItem("Picture size");
+		await $(".ims-popover").waitForDisplayed();
+		const hover = (type: string) =>
+			browser.execute((type) => {
+				const button = document.querySelector('.ims-popover .ims-choice[data-value="small"]')!;
+				button.dispatchEvent(new PointerEvent(type, { pointerType: "mouse" }));
+			}, type);
+		await hover("pointerenter");
+		await browser.waitUntil(async () => (await width()) !== 200);
+		await hover("pointerleave");
+		await reaches(200);
+		await press("Right", ".ims-popover");
+		await reaches(200);
+	});
+
+	it("keeps the keyboard where it was after a choice in the sizes", async () => {
+		await withPlugin((plugin) => plugin.addSizeRule(""));
+		await openTab("sizes");
+		const focused = () => browser.execute(() => document.activeElement?.textContent);
+		await browser.execute(() => document.querySelector<HTMLElement>('.ims-choice[data-value="right"]')!.focus());
+		await browser.keys("Enter");
+		await expect($('.ims-choice[data-value="right"]')).toHaveAttribute("aria-pressed", "true");
+		expect(await focused()).toBe("Right");
 	});
 
 	it("applies a folder size to a picture linked by name only", async () => {

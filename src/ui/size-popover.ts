@@ -49,7 +49,7 @@ export class SizePopover extends Component {
 			doc,
 			"pointerdown",
 			(event) => {
-				if (!this.panel.contains(event.target as Node)) this.close();
+				if (!this.menuOpen && !this.panel.contains(event.target as Node)) this.close();
 			},
 			{ capture: true },
 		);
@@ -57,7 +57,7 @@ export class SizePopover extends Component {
 			doc,
 			"keydown",
 			(event) => {
-				if (event.key !== "Escape") return;
+				if (event.key !== "Escape" || this.menuOpen) return;
 				event.stopPropagation();
 				this.close();
 			},
@@ -72,6 +72,10 @@ export class SizePopover extends Component {
 	override onunload(): void {
 		if (!this.settled) this.plugin.display.preview(this.link.element, null);
 		this.panel.remove();
+	}
+
+	private get menuOpen(): boolean {
+		return this.panel.querySelector('[aria-expanded="true"]') !== null;
 	}
 
 	private close(): void {
@@ -97,7 +101,7 @@ export class SizePopover extends Component {
 
 	private change(size: PictureSize, redraw: boolean): void {
 		this.size = size;
-		this.plugin.display.preview(this.link.element, size);
+		this.plugin.display.preview(this.link.element, this.chosen());
 		if (!redraw) return;
 		this.render();
 		// It may have grown past the bottom edge. It stays put otherwise, even when the picture moves.
@@ -107,7 +111,8 @@ export class SizePopover extends Component {
 	private render(): void {
 		const { panel, size } = this;
 		panel.empty();
-		const preview = (size: PictureSize | null) => this.plugin.display.preview(this.link.element, size ?? this.size);
+		const preview = (size: PictureSize | null) =>
+			this.plugin.display.preview(this.link.element, { ...this.chosen(), ...size });
 		const head = panel.createDiv({ cls: "ims-popover-head" });
 		icon(head, "scaling", "cyan");
 		head.createSpan({ text: "Picture size" });
@@ -133,7 +138,7 @@ export class SizePopover extends Component {
 			},
 			(value) => {
 				const preset = READY_MADE.find((option) => option.value === value);
-				preview(preset ? { ...preset.size, align: size.align } : null);
+				preview(preset ? { height: undefined, ...preset.size } : null);
 			},
 		);
 		renderSizeControl(panel, "Height", HEIGHT_UNITS, size.height, (height, redraw) => {
@@ -151,7 +156,7 @@ export class SizePopover extends Component {
 				this.placeTouched = true;
 				this.change({ ...this.size, align }, true);
 			},
-			(align) => preview(align && { ...this.size, align }),
+			(align) => preview(align && { align }),
 		);
 
 		if (!this.sizeTouched && !this.placeTouched) panel.createDiv({ cls: "ims-row-note", text: this.origin() });

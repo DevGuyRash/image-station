@@ -1,6 +1,7 @@
 import { Modal, Notice, setIcon, Setting, SliderComponent, type TFile } from "obsidian";
 import type { OutputFormat } from "../contracts";
 import type ImageStation from "../main";
+import { wayBack } from "../words";
 import { actionButton, renderChoice, tip } from "./controls";
 import { confirm } from "./dialogs";
 import {
@@ -593,7 +594,7 @@ class EditorModal extends Modal {
 			{
 				icon: "check",
 				text: "Save",
-				detail: "Every note shows the edited picture. History can put the old one back.",
+				detail: `Every note shows the edited picture. ${wayBack(this.plugin.settings)}`,
 				cls: "mod-cta",
 			},
 			() => void this.save(false),

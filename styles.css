@@ -568,6 +568,11 @@
 	min-height: 0;
 	padding: 0 var(--size-4-2) var(--ims-gap);
 	overflow: auto;
+	--no-tooltip: true;
+}
+
+.ims-row [aria-label] {
+	--no-tooltip: false;
 }
 
 .ims-row {
@@ -616,13 +621,16 @@
 
 .ims-row-foot {
 	display: flex;
-	gap: var(--size-4-2);
+	flex-wrap: wrap;
+	gap: var(--size-4-1) var(--size-4-2);
 	align-items: center;
 	min-height: 1.6em;
 }
 
+/* Room for at least a file type. Where there is none, the badge moves to a line of its own. */
 .ims-row-foot .ims-row-note {
-	min-width: 0;
+	flex: 1 1 4.5em;
+	min-width: 4.5em;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -925,6 +933,7 @@
 }
 
 .ims-recipe,
+.ims-recipe-choices,
 .ims-settings-recipe {
 	display: flex;
 	flex-direction: column;
@@ -1838,12 +1847,33 @@
 
 @container station (width < 46rem) {
 	.ims-optimize {
-		display: block;
+		display: flex;
+		flex-direction: column;
+		gap: var(--size-4-3);
 		height: auto;
 	}
 
 	.ims-pile {
 		border-right: none;
+	}
+
+	/* One long column, where the button to start has to stay in sight from the first picture on. */
+	.ims-panel {
+		scroll-padding-bottom: 5rem;
+	}
+
+	.ims-bench {
+		display: contents;
+	}
+
+	.ims-bench > :not(.ims-run) {
+		margin-inline: var(--ims-gap);
+	}
+
+	.ims-run {
+		bottom: 0;
+		z-index: 1;
+		margin: 0;
 	}
 
 	.ims-list {

@@ -190,8 +190,17 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		}
 		return { digest, trial: judge(await engine.optimize(data, file.name, recipe, options), recipe) };
 	}
+	/** Until the past is read once, nobody can tell which pictures were already optimized. */
+	let past: Promise<void> | undefined;
 	async function tryOut(picture: TFile | IncomingPicture, recipe: Recipe, options?: EngineCallOptions) {
-		if (!("bytes" in picture)) return (await attempt(picture, recipe, options)).trial;
+		if (!("bytes" in picture)) {
+			past ??= history.exclusive(() => Promise.resolve());
+			await past.catch((error: unknown) => {
+				past = undefined;
+				throw error;
+			});
+			return (await attempt(picture, recipe, options)).trial;
+		}
 		return judge(await engine.optimize(await picture.bytes.arrayBuffer(), picture.name, recipe, options), recipe);
 	}
 

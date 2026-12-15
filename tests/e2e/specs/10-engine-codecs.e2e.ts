@@ -230,6 +230,46 @@ describe("Colour profiles", () => {
 });
 
 describe("Optimization and worker lifetime", () => {
+	it("keeps every pixel of soft see-through edges when it changes the file type", async () => {
+		const outcomes = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(300, 300),
+				ctx = canvas.getContext("2d")!;
+			const fade = ctx.createLinearGradient(0, 0, 300, 300);
+			fade.addColorStop(0, "rgb(200 40 90)");
+			fade.addColorStop(1, "rgb(30 90 220 / 0%)");
+			const drawings = [
+				() => {
+					ctx.fillStyle = "#2563eb";
+					ctx.arc(150, 150, 120, 0, 7);
+					ctx.fill();
+				},
+				() => {
+					ctx.fillStyle = fade;
+					ctx.fillRect(0, 0, 300, 300);
+				},
+			];
+			const outcomes = [];
+			for (const draw of drawings) {
+				ctx.clearRect(0, 0, 300, 300);
+				draw();
+				const exact = { ...recipe, detail: "every-pixel" } as const;
+				const png = await (await canvas.convertToBlob()).arrayBuffer();
+				const webp = await engine.optimize(png, "a.png", { ...exact, type: "webp" });
+				if (webp.status !== "optimized") return webp.reason;
+				const back = await engine.optimize(webp.bytes.slice().buffer, "a.webp", { ...exact, type: "png" });
+				if (back.status !== "optimized") return back.reason;
+				outcomes.push([webp.kind, webp.similarity, back.kind, back.similarity]);
+			}
+			return outcomes;
+		}, DEFAULT_RECIPE);
+		expect(outcomes).toEqual([
+			["webp", 1, "png", 1],
+			["webp", 1, "png", 1],
+		]);
+	});
+
 	it("keeps displayed RGBA exactly, writes a palette and honours the savings threshold and matte", async () => {
 		const result = await browser.executeObsidian(async ({ app }, recipe) => {
 			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins

@@ -1,6 +1,7 @@
 import { PluginSettingTab, type SettingDefinitionItem } from "obsidian";
 import type { OriginalsPolicy } from "../contracts";
 import type ImageStation from "../main";
+import { tidy } from "../recipe";
 import { mark, redraw, renderPicker, renderToggle, type Choice } from "./controls";
 import { chooseFolder } from "./dialogs";
 import { redraws, renderRecipe } from "./recipe-panel";
@@ -97,8 +98,8 @@ export class StationSettingTab extends PluginSettingTab {
 							const draw = () =>
 								redraw(box, () =>
 									renderRecipe(box, settings.recipe, (change) => {
-										plugin.station.setRecipe({ ...settings.recipe, ...change });
-										settings.recipe = { ...plugin.station.recipe };
+										settings.recipe = tidy({ ...settings.recipe, ...change });
+										plugin.station.setRecipe(settings.recipe);
 										save();
 										if (redraws(change)) draw();
 									}),

@@ -118,6 +118,100 @@ describe("choosing what happens to pictures", () => {
 		expect(await note("b.webp")).toContain("every pixel kept");
 	});
 
+	it("shows at once when a slider gives one picture its own settings", async () => {
+		await createPicture("a.png", 300, 200, 1);
+		await createPicture("b.png", 300, 200, 2);
+		await optimizeAll();
+		await choose("webp");
+		await choose("number");
+		await choose("one");
+		await browser.execute(() => {
+			const slider = document.querySelector<HTMLInputElement>('.ims-group input[type="range"]')!;
+			slider.value = "40";
+			slider.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await expect($(".ims-quality")).toHaveText("40");
+		await $(".ims-scope").scrollIntoView({ block: "center" });
+		await press("Use the shared settings again");
+		await expect($(".ims-quality")).toHaveText("82");
+	});
+
+	it("keeps the list and its own settings when pictures are added, renamed or deleted", async () => {
+		await createPicture("a.png", 300, 200, 1);
+		await createPicture("b.png", 300, 200, 2);
+		await createPicture("c.png", 300, 200, 3);
+		const open = (...names: string[]) =>
+			withPlugin((plugin, names) => {
+				const { vault } = plugin.app;
+				plugin.openOptimize(names.map((name) => vault.getFileByPath(name)!));
+			}, names);
+		await open("a.png", "b.png");
+		await row("b.png").click();
+		await choose("one");
+		await choose("avif");
+		await open("c.png");
+		await withPlugin(async ({ app: { vault } }) => {
+			await vault.rename(vault.getFileByPath("b.png")!, "renamed.png");
+			await vault.delete(vault.getFileByPath("a.png")!);
+		});
+		await expect(row("a.png")).not.toBeExisting();
+		await expect(row("renamed.png").$(".ims-own")).toHaveText("Own settings");
+		await press("Optimize 2 pictures");
+		await $(".ims-headline").waitForDisplayed({ timeout: 60_000 });
+		expect(await kindOf("renamed.avif")).toBe("avif");
+		expect(await status("renamed.avif")).toBe("changed");
+	});
+
+	it("keeps the button to start in sight, however long the choices are", async () => {
+		await createPicture("a.png", 300, 200);
+		await optimizeAll();
+		await expect($(".ims-run .mod-cta")).toBeDisplayed({ withinViewport: true });
+	});
+
+	it("shows choices that were changed elsewhere, such as in the settings", async () => {
+		await createPicture("a.png", 300, 200);
+		await optimizeAll();
+		await choose("webp");
+		await withPlugin((plugin) => plugin.station.setRecipe({ type: "jpeg", detail: "highest" }));
+		await expect(choice("jpeg")).toHaveAttribute("aria-pressed", "true");
+		await expect(choice("highest")).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("promises only what it can keep", async () => {
+		await createPicture("a.png", 300, 200);
+		const { originals } = await withPlugin((plugin) => plugin.settings);
+		// Read in one go, because the button is drawn again when the list changes.
+		const saysOnRun = (words: string) =>
+			browser.waitUntil(
+				() =>
+					browser.execute(
+						(text) =>
+							document.querySelector(".ims-run .mod-cta")?.getAttribute("aria-label")?.includes(text) ??
+							false,
+						words,
+					),
+				{ timeoutMsg: `the Optimize button does not say "${words}"` },
+			);
+		const keeps = $('.ims-recipe .checkbox-container[aria-label^="Keep camera details"]');
+		await optimizeAll();
+		await saysOnRun("You can undo it");
+		await choose("avif");
+		await expect(keeps).toHaveAttribute("aria-label", expect.stringContaining("cannot hold camera details"));
+		await expect(keeps).toHaveElementClass("is-disabled");
+		await choose("webp");
+		await expect(keeps).not.toHaveElementClass("is-disabled");
+		await withPlugin((plugin) => {
+			plugin.settings.originals = { keep: "never" };
+			return plugin.openStation("library");
+		});
+		try {
+			await openTab("optimize");
+			await saysOnRun("cannot be undone");
+		} finally {
+			await withPlugin((plugin, value) => void (plugin.settings.originals = value), originals);
+		}
+	});
+
 	it("shows growth in red and savings in green", async () => {
 		await createPicture("saved.png", 600, 400, 1);
 		await withPlugin(async (plugin) => {

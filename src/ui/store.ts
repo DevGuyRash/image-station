@@ -1,4 +1,4 @@
-import { Events, type TFile } from "obsidian";
+import { debounce, Events, type TFile } from "obsidian";
 import type { IncomingPicture, Job, JobItem, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { tidy } from "../recipe";
@@ -40,6 +40,22 @@ export class StationStore extends Events {
 			plugin.engine.concurrency,
 			() => this.trigger("forecast"),
 		);
+		// A list can wait for days while its pictures are renamed, moved or deleted somewhere else.
+		const { vault } = plugin.app;
+		const refresh = debounce(() => this.trigger("queue"), 100, true);
+		plugin.registerEvent(
+			vault.on("rename", (file) => {
+				if (!this.items && this.files.includes(file as TFile)) refresh();
+			}),
+		);
+		plugin.registerEvent(
+			vault.on("delete", (file) => {
+				if (this.items || !this.files.includes(file as TFile)) return;
+				this.files = this.files.filter((listed) => listed !== file);
+				this.own.delete(file as TFile);
+				refresh();
+			}),
+		);
 	}
 
 	get pictures(): Listed[] {
@@ -54,10 +70,11 @@ export class StationStore extends Events {
 		return this.files.length + this.arrivals.length;
 	}
 
+	/** The newest come first, where they can be seen on a long list. */
 	addFiles(files: TFile[]): void {
 		if (this.finished) this.clear();
-		const known = new Set(this.files.map((file) => file.path));
-		this.files = [...this.files, ...files.filter((file) => !known.has(file.path))];
+		const known = new Set(this.files);
+		this.files = [...files.filter((file) => !known.has(file)), ...this.files];
 		this.trigger("queue");
 	}
 

@@ -1,4 +1,4 @@
-import type { OptimizeOutcome, PictureInfo, Recipe, UnchangedReason } from "./contracts";
+import type { OptimizeOutcome, PictureInfo, Recipe, ImageStationSettings, UnchangedReason } from "./contracts";
 
 const UNCHANGED: Record<Exclude<UnchangedReason, "unsupported">, string> = {
 	"already-small": "Already as small as it gets with these choices.",
@@ -24,7 +24,15 @@ export function whyUnchanged(
 	return [explain(reason, recipe), detailsLeft(before, recipe)].filter(Boolean).join(" ");
 }
 
-/** Someone who wants camera details gone has to hear when they are not. */
-export function detailsLeft({ hasMetadata }: PictureInfo, { keepMetadata }: Recipe): string {
-	return hasMetadata && !keepMetadata ? "It still has its camera details." : "";
+/** Someone who wants camera details gone has to hear when they are not, and the other way around. */
+export function detailsLeft(now: PictureInfo, { keepMetadata }: Recipe, before = now): string {
+	if (now.hasMetadata && !keepMetadata) return "It still has its camera details.";
+	return before.hasMetadata && !now.hasMetadata && keepMetadata ? "Its camera details could not be kept." : "";
+}
+
+/** Whether a change made now can be taken back, for anyone about to make one. */
+export function wayBack({ originals }: ImageStationSettings): string {
+	return originals.keep === "never"
+		? "Originals are not kept, so this cannot be undone from History."
+		: "You can undo it from History.";
 }
