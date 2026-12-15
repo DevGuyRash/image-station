@@ -13,7 +13,7 @@ import type {
 	IncomingPicture,
 	RunAction,
 } from "../contracts";
-import type { Change } from "./changes";
+import { unsupportedLink, type Change } from "./changes";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
 import { folder, join, decode, picture } from "./links";
@@ -124,6 +124,21 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						item.status = "failed";
 						item.detail = message(e);
 					}
+				// One unsupported link should only stop the conversion that needs to rewrite it.
+				if (action === "optimize" && [...changes.values()].some((c) => c.from !== c.to)) {
+					const blocked = new Map<string, string>();
+					for (const note of await library.notes())
+						for (const path of note.unknown.keys()) blocked.set(path, note.file.path);
+					for (const [item, c] of changes) {
+						if (!c.from || c.from === c.to) continue;
+						const note = blocked.get(c.from);
+						if (note) {
+							changes.delete(item);
+							item.status = "failed";
+							item.detail = unsupportedLink(note, c.from);
+						}
+					}
+				}
 				if (!changes.size) return;
 				const run = await history.commit(action, [...changes.values()]);
 				progress.runId = run.id;
@@ -260,6 +275,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 					: join(dir.replace(/^\/+|\/+$/g, ""), clean);
 			const note = sourcePath.split("/").pop()!.replace(/\.md$/i, "");
 			const to = reserved.reserve(namePattern(pattern, path, note, index, date, size));
+			const original = replaceExtension(to, input.name.split(".").pop()!);
 			return {
 				from: null,
 				to,
@@ -267,19 +283,31 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				technique,
 				recipe: applied,
 				incoming: applied && {
-					path: replaceExtension(to, input.name.split(".").pop()!),
+					path: original === to ? to : reserved.reserve(original),
 					bytes: input.bytes,
 				},
 			};
 		};
 	}
-	async function download(url: string): Promise<IncomingPicture> {
+	async function download(url: string, signal: AbortSignal): Promise<IncomingPicture> {
 		const parsed = new URL(url);
 		if (!/^https?:$/.test(parsed.protocol)) throw new Error("Choose a web address.");
-		const { arrayBuffer: bytes } = await requestUrl({ url });
+		// requestUrl has no abort handle. A late response must never start an import.
+		signal.throwIfAborted();
+		let timer = 0;
+		let cancel: () => void;
+		const limit = new Promise<never>((_, reject) => {
+			cancel = () => reject(new Error("Download cancelled."));
+			timer = window.setTimeout(() => reject(new Error("The website did not respond. Try again later.")), 15000);
+			signal.addEventListener("abort", cancel, { once: true });
+		});
+		const { arrayBuffer: bytes } = await Promise.race([requestUrl({ url }), limit]).finally(() => {
+			window.clearTimeout(timer);
+			signal.removeEventListener("abort", cancel);
+		});
 		if (bytes.byteLength > 25 * 1024 * 1024) throw new Error("This picture is larger than 25 MB.");
 		const name = decode(parsed.pathname.split("/").pop()!) || "Picture";
-		const { kind } = await engine.inspect(bytes.slice(0), name);
+		const { kind } = await engine.inspect(bytes.slice(0), name, { signal });
 		return { name: replaceExtension(name, kind), bytes };
 	}
 	const actions: PictureActions = {
@@ -294,7 +322,10 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				valid(file);
 				const note = report?.pictures.find((p) => p.file === file)?.uses[0]?.file.basename ?? "";
 				const size = /\{(width|height)\}/.test(pattern)
-					? await engine.inspect(await vault.readBinary(file), file.name)
+					? await vault
+							.readBinary(file)
+							.then((bytes) => engine.inspect(bytes, file.name))
+							.catch(() => undefined)
 					: undefined;
 				// Each note or folder in the name counts its own pictures from 1.
 				const series = (pattern.includes("{note}") ? note : "") + "\n" + folder(file.path);
@@ -347,13 +378,19 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						}),
 				);
 			}),
-		saveEdit: (file, bytes, extension, asCopy, _opened) =>
+		saveEdit: (file, bytes, extension, asCopy, opened) =>
 			history.exclusive(async () => {
 				valid(file);
 				const target = replaceExtension(file.path, extension);
 				const to = asCopy || target !== file.path ? names().reserve(target) : target;
 				await history.commit("edit", [
-					{ from: asCopy ? null : file.path, to, bytes: new Blob([bytes]), technique: "Edited" },
+					{
+						from: asCopy ? null : file.path,
+						before: asCopy ? undefined : await hash(opened),
+						to,
+						bytes: new Blob([bytes]),
+						technique: "Edited",
+					},
 				]);
 				return vault.getFileByPath(to)!;
 			}),
@@ -378,7 +415,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				};
 				await linked();
 				const where = { folder: null, sourcePath: file.path };
-				const build = await prepareNew(await download(url), recipe, items[i]!, signal, where, i + 1);
+				const build = await prepareNew(await download(url, signal), recipe, items[i]!, signal, where, i + 1);
 				return async (reserved) => {
 					await linked();
 					return { ...(await build(reserved)), source: { note: file.path, url } };

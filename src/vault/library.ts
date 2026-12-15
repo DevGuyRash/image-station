@@ -24,11 +24,12 @@ export interface Note {
 	file: TFile;
 	text: string;
 	refs: (Link & { path?: string })[];
+	unknown: Map<string, number>;
 }
 export const noteType = /^(md|canvas|excalidraw|base)$/i;
 export class Catalog implements Library {
-	ready = Promise.resolve();
 	revision = 0;
+	private revisions = new WeakMap<TFile, number>();
 	private cache = new WeakMap<TFile, { text: string; links: Link[] }>();
 	readonly app;
 	constructor(
@@ -37,32 +38,16 @@ export class Catalog implements Library {
 	) {
 		this.app = plugin.app;
 		const vault = this.app.vault;
-		plugin.registerEvent(
-			vault.on("modify", (file) => {
-				if (file instanceof TFile && noteType.test(file.extension)) {
-					this.cache.delete(file);
-					this.revision++;
-				}
-			}),
-		);
-		plugin.registerEvent(
-			vault.on("create", (file) => {
-				if (file instanceof TFile && noteType.test(file.extension)) this.revision++;
-			}),
-		);
-		plugin.registerEvent(
-			vault.on("rename", (file, old) => {
-				if (file instanceof TFile && (noteType.test(file.extension) || noteType.test(old.split(".").pop()!))) {
-					this.cache.delete(file);
-					this.revision++;
-				}
-			}),
-		);
-		plugin.registerEvent(
-			this.app.workspace.on("editor-change", () => {
-				this.revision++;
-			}),
-		);
+		const invalidate = (file: unknown) => {
+			if (file instanceof TFile && noteType.test(file.extension)) {
+				this.cache.delete(file);
+				this.revisions.set(file, ++this.revision);
+			}
+		};
+		plugin.registerEvent(vault.on("modify", invalidate));
+		plugin.registerEvent(vault.on("create", invalidate));
+		plugin.registerEvent(vault.on("rename", invalidate));
+		plugin.registerEvent(this.app.workspace.on("editor-change", (_editor, info) => invalidate(info.file)));
 	}
 	isPicture(file: TFile) {
 		return picture.test(file.name);
@@ -105,10 +90,34 @@ export class Catalog implements Library {
 			open?.editor.getValue() ?? (!fresh ? cached?.text : undefined) ?? (await this.app.vault.read(file));
 		const parsed = cached?.text === text ? cached.links : links(text, file.extension === "canvas");
 		if (!open && version === this.revision) this.cache.set(file, { text, links: parsed });
-		return { file, text, refs: parsed.map((link) => ({ ...link, path: this.resolve(link, file.path)?.path })) };
+		const refs = parsed.map((link) => ({ ...link, path: this.resolve(link, file.path)?.path }));
+		const unknown = new Map<string, number>();
+		const cache = this.app.metadataCache;
+		for (const [path, count] of Object.entries(cache.resolvedLinks[file.path] ?? {})) {
+			if (!picture.test(path)) continue;
+			const missing = count - refs.filter((r) => r.path === path).length;
+			if (missing > 0) unknown.set(path, missing);
+		}
+		// Cache offsets also catch a missed embed masked by a fenced reference to the same file.
+		const indexed = cache.getFileCache(file);
+		for (const group of [indexed?.embeds, indexed?.links]) {
+			for (const ref of group ?? []) {
+				const start = ref.position.start.offset,
+					end = ref.position.end.offset;
+				if (text.slice(start, end) !== ref.original) continue;
+				const target = ref.link.split("#")[0]!;
+				if (!picture.test(target)) continue;
+				const path = cache.getFirstLinkpathDest(target, file.path)?.path;
+				if (path && !refs.some((r) => r.path === path && r.from >= start && r.to <= end))
+					unknown.set(path, Math.max(1, unknown.get(path) ?? 0));
+			}
+		}
+		return { file, text, refs, unknown };
 	}
-	async notes(signal?: AbortSignal) {
-		const files = this.app.vault.getFiles().filter((f) => noteType.test(f.extension));
+	async notes(signal?: AbortSignal, since = -1) {
+		const files = this.app.vault
+			.getFiles()
+			.filter((f) => noteType.test(f.extension) && (this.revisions.get(f) ?? 0) > since);
 		const result: Note[] = [];
 		let last = performance.now();
 		await pool(files, 8, async (file, i) => {
@@ -122,7 +131,6 @@ export class Catalog implements Library {
 		return result;
 	}
 	async scan(signal?: AbortSignal) {
-		await this.ready;
 		signal?.throwIfAborted();
 		const report: LibraryReport = {
 			pictures: this.picturesUnder("", true).map((file) => ({ file, uses: [] })),
@@ -130,8 +138,8 @@ export class Catalog implements Library {
 			web: [],
 		};
 		const byPath = new Map(report.pictures.map((p) => [p.file.path, p]));
-		for (const { file, refs } of await this.notes(signal)) {
-			const counts = new Map<string, number>();
+		for (const { file, refs, unknown } of await this.notes(signal)) {
+			const counts = new Map(unknown);
 			for (const ref of refs) {
 				if (ref.web) report.web.push({ file, url: ref.raw });
 				else if (!ref.path) report.missing.push({ file, target: ref.raw });
@@ -142,10 +150,10 @@ export class Catalog implements Library {
 		return report;
 	}
 	async picturesIn(file: TFile) {
-		await this.ready;
 		const files = new Set<TFile>();
-		for (const link of (await this.note(file, true)).refs) {
-			const dest = link.path && this.app.vault.getFileByPath(link.path);
+		const note = await this.note(file, true);
+		for (const path of [...note.refs.map((r) => r.path), ...note.unknown.keys()]) {
+			const dest = path && this.app.vault.getFileByPath(path);
 			if (dest && this.visible(dest)) files.add(dest);
 		}
 		return [...files];

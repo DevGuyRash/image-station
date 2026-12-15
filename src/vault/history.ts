@@ -1,13 +1,28 @@
-import { Notice, type Plugin, type TFile } from "obsidian";
-import type { History, OriginalsPolicy, RestoreResult, RunAction, SettingsSource } from "../contracts";
+import { Transaction } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { Notice, type Plugin, TFile } from "obsidian";
+import type { History, RestoreResult, RunAction, SettingsSource } from "../contracts";
 import { hash, message, noteType, type Catalog } from "./library";
 import { patchNotes, type Patch, type RecordRun, type Entry, type Change } from "./changes";
-import { picture } from "./links";
+import { picture, folder, join, relativePath } from "./links";
 
 const root = ".image-station";
 const pending = root + "/pending.json";
 const original = (id: string, item: string) => root + "/" + id + "-" + item + ".bin";
+const replacement = (run: RecordRun, item: Entry) => original(run.id, item.id) + ".replacement";
 const record = (id: string) => root + "/" + id + ".json";
+// A sibling rename captures the actual bytes at removal, even on another volume.
+function staged(run: RecordRun, item: Entry) {
+	return join(
+		folder(item.originalPath),
+		"Image Station " + run.id + "-" + item.id + "." + item.originalPath.split(".").pop()!,
+	);
+}
+class LinkedPicture extends Error {
+	constructor(note: string) {
+		super(note + " still has a link to this picture.");
+	}
+}
 const changed = "The picture changed or moved. Check it and try again.";
 interface Journal {
 	run: RecordRun;
@@ -19,11 +34,29 @@ function checkPath(path: string) {
 }
 function parseRun(text: string): RecordRun {
 	const run = JSON.parse(text) as RecordRun;
-	if (!/^[\da-f-]{36}$/.test(run.id) || !Array.isArray(run.items)) throw new Error("Could not read picture history.");
+	if (
+		!/^[\da-f-]{36}$/.test(run.id) ||
+		!Array.isArray(run.items) ||
+		!Number.isFinite(run.startedAt) ||
+		(run.keptUntil != null && !Number.isFinite(run.keptUntil)) ||
+		(run.undoOf !== undefined && (!/^[\da-f-]{36}$/.test(run.undoOf) || !Array.isArray(run.undone)))
+	)
+		throw new Error("Could not read picture history.");
+	run.keptUntil ??= null;
 	for (const item of run.items) {
 		if (
 			!/^\d+$/.test(item.id) ||
 			!Array.isArray(item.marks) ||
+			item.marks.some(
+				(m) =>
+					typeof m.note !== "string" ||
+					typeof m.raw !== "string" ||
+					typeof m.written !== "string" ||
+					!Number.isInteger(m.ordinal) ||
+					!Number.isInteger(m.total),
+			) ||
+			(item.before !== undefined && !/^[a-f0-9]{64}$/.test(item.before)) ||
+			(item.after !== undefined && !/^[a-f0-9]{64}$/.test(item.after)) ||
 			typeof item.added !== "boolean" ||
 			(!item.added && !item.before) ||
 			(item.currentPath && !item.after)
@@ -41,8 +74,14 @@ export class Ledger implements History {
 	private listeners = new Set<() => void>();
 	private tail: Promise<void>;
 	private records: RecordRun[] = [];
-	private loaded = false;
+	private internalMoves = new WeakSet<TFile>();
 	private stopped = false;
+	private warned = new Set<string>();
+	private warnOnce(key: string, detail: string) {
+		if (this.warned.has(key)) return;
+		this.warned.add(key);
+		new Notice(detail);
+	}
 	constructor(
 		private catalog: Catalog,
 		private settings: SettingsSource,
@@ -54,58 +93,125 @@ export class Ledger implements History {
 		plugin.register(() => {
 			this.stopped = true;
 		});
-		catalog.ready = this.prune();
-		void catalog.ready.catch((e) => new Notice("Image Station: " + message(e)));
+		plugin.registerEvent(
+			this.vault.on("rename", (file, old) => {
+				if (
+					!(file instanceof TFile) ||
+					this.internalMoves.has(file) ||
+					/^Image Station [a-f\d-]{36}-\d+\./.test(file.name)
+				)
+					return;
+				const path = file.path;
+				if (!picture.test(path) && !noteType.test(file.extension)) return;
+				void this.exclusive(async () => {
+					for (const run of this.records) {
+						let dirty = false;
+						for (const item of run.items) {
+							if (item.currentPath === old && picture.test(path)) {
+								item.currentPath = path;
+								dirty = true;
+							}
+							for (const mark of item.marks)
+								if (mark.note === old) {
+									mark.note = path;
+									dirty = true;
+								}
+						}
+						if (dirty) await this.publish(record(run.id), JSON.stringify(run));
+					}
+					this.notify();
+				}).catch((e) => new Notice(message(e)));
+			}),
+		);
+		void this.prune().catch((e) => new Notice("Image Station: " + message(e)));
 	}
 	exclusive<T>(fn: () => Promise<T>): Promise<T> {
-		const work = this.tail.then(async () => {
+		const execute = async () => {
 			if (this.stopped) throw new Error("Image Station has stopped.");
 			await this.load();
 			return fn();
-		});
+		};
+		// Web Locks outlive plugin instances and are released if the owning window closes.
+		const work = this.tail.then(
+			async () => await navigator.locks.request("image-station:" + this.vault.getName(), execute),
+		);
 		this.tail = work.then(
 			() => undefined,
 			() => undefined,
 		);
 		return work;
 	}
-	// A published run commits the transaction. A pending journal without that record must roll back.
+	// A pending journal without a run rolls back. A published run still needs its final link check.
 	private async load() {
-		if (this.loaded) return;
 		if (await this.disk.exists(root)) {
 			const { files } = await this.disk.list(root);
+			for (const prior of files.filter((p) => p.endsWith(".json.previous"))) {
+				const path = prior.slice(0, -".previous".length);
+				if (files.includes(path)) await this.disk.remove(prior);
+				else {
+					await this.disk.rename(prior, path);
+					files.push(path);
+				}
+			}
 			const records: RecordRun[] = [];
 			const stored = new Set(files);
 			for (const path of files)
 				if (/\/[a-f\d-]{36}\.json$/.test(path))
 					try {
-						records.push(parseRun(await this.disk.read(path)));
+						const run = parseRun(await this.disk.read(path));
+						if (path !== record(run.id)) throw new Error("Picture history has the wrong name.");
+						records.push(run);
 					} catch (e) {
 						// One damaged record must not take the others, or the whole plugin, with it.
 						console.error("Image Station skipped " + path, e);
+						this.warnOnce(path, "Image Station could not read " + path + ". Its pictures were kept.");
 					}
 			this.records = records.sort((a, b) => b.startedAt - a.startedAt);
-			if (await this.disk.exists(pending)) {
-				const data = await this.disk.read(pending);
-				const journal = JSON.parse(data) as Journal;
-				if (
-					!Array.isArray(journal.patches) ||
-					journal.patches.some(
-						(p) =>
-							typeof p.before !== "string" || typeof p.after !== "string" || typeof p.path !== "string",
+			for (const path of files.filter((p) => p === pending || /\/recover-[a-f\d-]{36}\.json$/.test(p)))
+				try {
+					const data = await this.disk.read(path);
+					const journal = JSON.parse(data) as Journal;
+					if (
+						!Array.isArray(journal.patches) ||
+						journal.patches.some(
+							(p) =>
+								typeof p.before !== "string" ||
+								typeof p.after !== "string" ||
+								typeof p.path !== "string" ||
+								p.path
+									.split("/")
+									.some((part) => !part || part.startsWith(".") || part.includes("\\")) ||
+								!noteType.test(p.path.split(".").pop()!),
+						)
 					)
-				)
-					throw new Error("Cannot read the unfinished run.");
-				parseRun(JSON.stringify(journal.run));
-				if (!stored.has(record(journal.run.id))) await this.rollback(journal);
-				else await this.disk.remove(pending);
-			}
+						throw new Error("Cannot read the unfinished run.");
+					parseRun(JSON.stringify(journal.run));
+					const published = records.findIndex((r) => r.id === journal.run.id);
+					if (published >= 0) {
+						try {
+							await this.linkGuard(journal).stillUnlinked();
+						} catch (e) {
+							if (!(e instanceof LinkedPicture)) throw e;
+							await this.disk.remove(record(journal.run.id));
+							records.splice(published, 1);
+							new Notice(message(e) + " Image Station is putting the picture back.");
+						}
+					}
+					if (!records.some((r) => r.id === journal.run.id)) await this.rollback(journal, path);
+					else {
+						await this.clearReplacements(journal.run);
+						await this.disk.remove(path);
+					}
+				} catch (e) {
+					this.warnOnce(path, "Image Station kept the unfinished change in " + root + ". " + message(e));
+					if (path === pending)
+						await this.disk.rename(path, root + "/recover-" + crypto.randomUUID() + ".json");
+				}
 			for (const run of records) {
 				for (const entry of run.items) entry.hasOriginal = stored.has(original(run.id, entry.id));
 				this.markUndo(run);
 			}
 		}
-		this.loaded = true;
 	}
 	private markUndo(run: RecordRun) {
 		if (run.undoOf)
@@ -152,7 +258,7 @@ export class Ledger implements History {
 		);
 	}
 	clearOriginals() {
-		return this.exclusive(() => this.expire({ keep: "never" }));
+		return this.exclusive(() => this.expire(true));
 	}
 	forget(path: string) {
 		return this.exclusive(async () => {
@@ -175,17 +281,12 @@ export class Ledger implements History {
 		return true;
 	}
 	prune() {
-		return this.exclusive(() => this.expire(this.settings().originals));
+		return this.exclusive(() => this.expire());
 	}
-	private async expire(policy: OriginalsPolicy) {
+	private async expire(clear = false) {
 		let changed = false;
 		for (const run of this.records) {
-			if (
-				!run.undoOf &&
-				(policy.keep === "forever" ||
-					(policy.keep === "days" && Date.now() - run.startedAt < policy.days * 86400000))
-			)
-				continue;
+			if (!clear && !run.undoOf && (run.keptUntil == null || Date.now() < run.keptUntil)) continue;
 			for (const item of run.items) if (await this.drop(run, item)) changed = true;
 		}
 		if (changed) this.notify();
@@ -206,75 +307,164 @@ export class Ledger implements History {
 		if (file.path !== path || this.vault.getFileByPath(path) !== file) throw new Error(changed);
 		return { file, bytes };
 	}
-	private async writeNote(patch: Patch, reverse = false) {
+	private async copyAside(path: string, data: string | ArrayBuffer) {
+		const name = join(folder(path), "Recovered " + crypto.randomUUID() + "." + path.split(".").pop()!);
+		if (typeof data === "string") {
+			const file = await this.vault.create(name, data);
+			if ((await this.vault.read(file)) !== data) throw new Error("Check the free space for " + name);
+		} else {
+			await this.vault.createBinary(name, data);
+			await this.read(name, await hash(data));
+		}
+		new Notice(
+			"Image Station found another version of " + path + ". Check both files. The other copy is " + name + ".",
+			0,
+		);
+	}
+	private async writeNote(patch: Patch, rebase?: () => Promise<void>) {
 		const file = this.vault.getFileByPath(patch.path);
-		if (!file && reverse) return;
-		if (!file || !noteType.test(file.extension)) throw new Error("Cannot find " + patch.path);
-		const before = reverse ? patch.after : patch.before,
-			after = reverse ? patch.before : patch.after;
-		const view = this.catalog.editor(file);
-		const conflict = new Error(file.path + " changed while updating links. Check the note and try again.");
-		const current = view?.editor.getValue() ?? (await this.vault.read(file));
-		if (reverse && current !== before) {
-			// A concurrent editor owns this version. Leave it in place and retain any outputs it references.
+		if (!file && !rebase) {
+			await this.copyAside(patch.path, patch.before);
 			return;
 		}
-		if (current !== before) throw conflict;
-		if (view) {
-			const editor = view.editor;
-			const changes = patch.edits.map((edit) => ({
-				from: editor.offsetToPos(edit.from),
-				to: editor.offsetToPos(edit.to),
-				text: edit.text,
-			}));
-			if (reverse) editor.setValue(after);
-			else editor.transaction({ changes });
-			await view.save();
-		} else
-			await this.vault.process(file, (text) => {
-				if (text !== before) throw conflict;
-				return after;
-			});
-		if ((await this.vault.read(file)) !== after) throw conflict;
+		if (!file || !noteType.test(file.extension)) throw new Error("Cannot find " + patch.path);
+		const conflict = new Error(file.path + " changed while updating links. Check the note and try again.");
+		for (let attempt = 0; attempt < 8; attempt++) {
+			const view = this.catalog.editor(file);
+			const current = view?.editor.getValue() ?? (await this.vault.read(file));
+			const before = rebase ? patch.before : patch.after,
+				after = rebase ? patch.after : patch.before;
+			if (current === after) return;
+			if (!rebase && current !== before) {
+				// A short prefix is a possible interrupted write. Keep even that version before repairing it.
+				if (!before.startsWith(current) && !after.startsWith(current)) {
+					await this.copyAside(file.path, after);
+					return;
+				}
+				await this.copyAside(file.path, current);
+			}
+			if (rebase && current !== before) {
+				await rebase();
+				continue;
+			}
+			if (view) {
+				const cm = (view.editor as typeof view.editor & { cm?: EditorView }).cm;
+				if (!cm || cm.state.doc.toString() !== current) throw conflict;
+				cm.dispatch({
+					changes: rebase
+						? patch.edits.map((e) => ({ from: e.from, to: e.to, insert: e.text }))
+						: { from: 0, to: current.length, insert: after },
+					annotations: Transaction.addToHistory.of(false),
+				});
+				await view.save();
+			} else
+				try {
+					await this.vault.process(file, (text) => {
+						if (text !== current) throw conflict;
+						return after;
+					});
+				} catch (e) {
+					if (e !== conflict || !rebase) throw e;
+					await rebase();
+					continue;
+				}
+			const saved = await this.vault.read(file);
+			if (saved !== after && (!view || saved !== view.editor.getValue())) throw conflict;
+			return;
+		}
+		throw conflict;
 	}
-	private async rollback({ run, patches }: Journal) {
-		// Restore occupied paths first, then references, then discard only known new bytes.
+	private async move(file: TFile, path: string) {
+		this.internalMoves.add(file);
+		try {
+			await this.vault.rename(file, path);
+		} finally {
+			this.internalMoves.delete(file);
+		}
+	}
+	private async rollback({ run, patches }: Journal, journalPath = pending) {
 		const old = new Set(run.items.filter((i) => !i.added).map((i) => i.originalPath));
 		for (const item of run.items) {
-			if (item.added) continue;
+			if (item.added) {
+				if (!run.undoOf && run.action === "add" && item.before) {
+					const data = await this.get(run.id, item);
+					if (data) await this.copyAside(item.originalPath, data);
+				}
+				continue;
+			}
 			const path = item.originalPath,
 				file = this.vault.getFileByPath(path);
+			const temp = this.vault.getFileByPath(staged(run, item));
+			if (item.replacement) {
+				const data = await this.disk.readBinary(replacement(run, item));
+				if ((await hash(data)) !== item.after) throw new Error("Check the saved replacement for " + path + ".");
+				if (!file || (await hash(await this.vault.readBinary(file))) !== item.after)
+					await this.copyAside(path, data);
+			}
 			const bytes = await this.get(run.id, item);
 			if (!bytes) throw new Error("Keep the Image Station folder. Recovery needs its originals.");
-			if (!file) await this.vault.createBinary(path, bytes);
-			else {
-				const digest = await hash(await this.vault.readBinary(file));
-				if (digest === item.before) continue;
-				if (!run.items.some((i) => i.currentPath === path && i.after === digest)) throw new Error(changed);
-				await this.vault.modifyBinary(file, bytes);
+			if (temp && (await hash(await this.vault.readBinary(temp))) !== item.before) {
+				new Notice(
+					"Another version of " + path + " arrived. Check both pictures. The other one is " + temp.path + ".",
+					0,
+				);
 			}
+			if (file) {
+				const data = await this.vault.readBinary(file),
+					digest = await hash(data);
+				if (digest !== item.before) {
+					const known = run.items.some((i) => i.currentPath === path && i.after === digest);
+					if (!known && !run.items.some((i) => i.currentPath === path)) {
+						await this.copyAside(path, bytes);
+						continue;
+					}
+					// Capture the actual occupant rather than overwriting a newer sync arrival.
+					const other = join(folder(path), "Recovered " + crypto.randomUUID() + "." + file.extension);
+					await this.move(file, other);
+					await this.vault.createBinary(path, bytes, item.dates);
+					await this.read(path, item.before);
+					if (known && (await hash(await this.vault.readBinary(file))) === digest)
+						await this.trash(file, digest);
+					else
+						new Notice("Image Station restored " + path + ". Check the other version in " + other + ".", 0);
+				}
+			} else await this.vault.createBinary(path, bytes, item.dates);
+			await this.read(path, item.before);
+			if (temp && (await hash(await this.vault.readBinary(temp))) === item.before)
+				await this.removeVerified(temp);
 		}
-		for (const patch of patches) await this.writeNote(patch, true);
+		for (const patch of patches) await this.writeNote(patch);
 		const referenced = new Set<string>();
-		for (const note of await this.catalog.notes())
+		for (const note of await this.catalog.notes()) {
 			for (const ref of note.refs) if (ref.path) referenced.add(ref.path);
+			for (const path of note.unknown.keys()) referenced.add(path);
+		}
 		for (const item of run.items) {
 			const path = item.currentPath;
 			if (!path || referenced.has(path) || old.has(path) || (run.action === "merge" && !run.undoOf)) continue;
 			const file = this.vault.getFileByPath(path);
-			if (file && (await hash(await this.vault.readBinary(file))) === item.after) await this.removeVerified(file);
+			if (file && (await hash(await this.vault.readBinary(file))) === item.after)
+				await this.trash(file, item.after);
 		}
-		await this.disk.remove(pending);
+		await this.disk.remove(journalPath);
 		await this.discard(run);
 	}
 	private async removeVerified(file: TFile) {
-		// The journal owns recovery. On Linux trashFile can resolve with the file still present.
+		// Only for a verified staging copy with the original already in the journal.
 		const path = file.path;
 		await this.vault.delete(file);
-		if (this.vault.getAbstractFileByPath(path))
+		if (this.vault.getAbstractFileByPath(path) || (await this.disk.exists(path)))
 			throw new Error("Could not remove " + path + ". Check its permissions.");
 	}
+	private async clearReplacements(run: RecordRun) {
+		for (const item of run.items)
+			if (item.replacement) {
+				const path = replacement(run, item);
+				if (await this.disk.exists(path)) await this.disk.remove(path);
+			}
+	}
 	private async discard(run: RecordRun) {
+		await this.clearReplacements(run);
 		for (const item of run.items) {
 			const path = original(run.id, item.id);
 			if (await this.disk.exists(path)) await this.disk.remove(path);
@@ -284,22 +474,42 @@ export class Ledger implements History {
 		const tmp = path + ".tmp";
 		await this.disk.write(tmp, data);
 		if ((await this.disk.read(tmp)) !== data) throw new Error("Could not store picture history. Check free space.");
-		await this.disk.rename(tmp, path);
+		// Some adapters reject rename over an existing file. Leave a recoverable copy across the gap.
+		const prior = path + ".previous";
+		const replacing = await this.disk.exists(path);
+		if (replacing) await this.disk.rename(path, prior);
+		try {
+			await this.disk.rename(tmp, path);
+		} catch (e) {
+			// A rename may have taken effect even if the adapter reported failure.
+			if (!(await this.disk.exists(path))) {
+				if (replacing) await this.disk.rename(prior, path);
+				throw e;
+			}
+			if ((await this.disk.read(path)) !== data) throw e;
+		}
+		if (replacing) await this.disk.remove(prior);
 	}
 	async commit(action: RunAction, changes: Change[], undoOf?: string): Promise<RecordRun> {
+		const policy = this.settings().originals,
+			startedAt = Date.now();
 		const run: RecordRun = {
 			id: crypto.randomUUID(),
-			startedAt: Date.now(),
+			startedAt,
 			action,
 			items: [],
 			notesUpdated: 0,
-			keptUntil: null,
+			keptUntil:
+				undoOf || policy.keep === "never"
+					? startedAt
+					: policy.keep === "days"
+						? startedAt + policy.days * 86400000
+						: null,
 			undoOf,
 			undone: undoOf ? changes.map((c) => c.undo!.id) : undefined,
 		};
 		if (!changes.length) return run;
 		if (this.stopped) throw new Error("Image Station has stopped.");
-		await this.load();
 		const inputs = new Set(changes.map((c) => c.from).filter(Boolean));
 		if (inputs.size !== changes.filter((c) => c.from).length) throw new Error("Choose each picture once.");
 		const outputs = new Set<string>();
@@ -321,12 +531,15 @@ export class Ledger implements History {
 		try {
 			for (const [i, c] of changes.entries()) {
 				const bytes = await c.bytes?.arrayBuffer();
-				const data = c.from ? (await this.read(c.from, c.before)).bytes : (c.incoming?.bytes ?? bytes!);
+				const source = c.from ? await this.read(c.from, c.before) : null;
+				const data = source?.bytes ?? c.incoming?.bytes ?? bytes!;
+				const dates = source?.file.stat;
 				const item: Entry = {
 					id: String(i),
 					originalPath: c.from ?? c.incoming?.path ?? c.to!,
 					currentPath: c.to,
 					added: !c.from,
+					dates: dates && { mtime: dates.mtime, ctime: dates.ctime },
 					before: c.from || c.incoming ? (c.before ?? (await hash(data))) : undefined,
 					after: c.to ? (c.after ?? (await hash(bytes ?? data))) : undefined,
 					recipe: c.recipe ? { ...c.recipe } : undefined,
@@ -340,6 +553,14 @@ export class Ledger implements History {
 				run.items.push(item);
 				await this.disk.writeBinary(original(run.id, item.id), data);
 				await this.get(run.id, item);
+				// An in-place edit has no other output path to verify before its source leaves.
+				if (bytes && c.from === c.to && !undoOf) {
+					item.replacement = true;
+					const path = replacement(run, item);
+					await this.disk.writeBinary(path, bytes);
+					if ((await hash(await this.disk.readBinary(path))) !== item.after)
+						throw new Error("Could not store the new picture. Check free space.");
+				}
 			}
 			const paths = this.vault
 				.getFiles()
@@ -352,69 +573,129 @@ export class Ledger implements History {
 			const journal = { run, patches };
 			await this.publish(pending, JSON.stringify(journal));
 			try {
-				await this.apply(journal, changes);
+				const verify = await this.apply(journal, changes, paths);
 				await this.publish(record(run.id), JSON.stringify(run));
+				// Publication itself yields to note saves. Recheck before allowing the originals to expire.
+				await verify();
 			} catch (e) {
+				if (await this.disk.exists(record(run.id))) await this.disk.remove(record(run.id));
 				await this.rollback(journal);
 				throw e;
 			}
 		} catch (e) {
-			if (await this.disk.exists(pending)) this.loaded = false;
-			else await this.discard(run);
+			if (!(await this.disk.exists(pending)) && !(await this.disk.exists(pending + ".previous")))
+				await this.discard(run);
 			throw e;
 		}
 		this.records.unshift(run);
 		this.markUndo(run);
 		try {
+			await this.clearReplacements(run);
 			await this.disk.remove(pending);
-			await this.expire(this.settings().originals);
+			await this.expire();
 		} catch (e) {
-			this.loaded = false;
 			new Notice(message(e));
 		}
 		this.notify();
 		return structuredClone(run);
 	}
-	private async apply({ run, patches }: Journal, changes: Change[]) {
-		const occupied = new Map(run.items.filter((i) => !i.added).map((i) => [i.originalPath, i]));
-		const kept = new Set<string>();
+	private async trash(file: TFile, expected: string) {
+		const path = file.path;
+		await this.catalog.app.fileManager.trashFile(file);
+		if (await this.disk.exists(path)) {
+			// Some Linux desktops silently decline system trash. Keep a recoverable copy in the vault trash.
+			await this.vault.trash((await this.read(path, expected)).file, false);
+			if (await this.disk.exists(path)) throw new Error("Could not move " + path + " to the trash.");
+			this.warnOnce("trash", "The system trash was unavailable. Check the vault trash for removed pictures.");
+		}
+	}
+	private async vacate(run: RecordRun, item: Entry) {
+		const path = item.originalPath;
+		const { file } = await this.read(path, item.before);
+		if (this.stopped) throw new Error("Image Station has stopped.");
+		if (run.keptUntil === run.startedAt) {
+			await this.trash(file, item.before!);
+		} else {
+			const temp = staged(run, item);
+			await this.move(file, temp);
+			await this.read(temp, item.before);
+			await this.removeVerified(file);
+		}
+	}
+	private async apply(journal: Journal, changes: Change[], paths: string[]) {
+		const { run, patches } = journal;
+		const { occupied, leaving, stillUnlinked } = this.linkGuard(journal);
+
 		for (const [i, c] of changes.entries()) {
 			if (this.stopped) throw new Error("Image Station has stopped.");
 			const item = run.items[i]!;
 			if (!c.to) continue;
-			kept.add(c.to);
+
 			if (!c.merge) {
 				const data = (await c.bytes?.arrayBuffer()) ?? (await this.get(run.id, item));
 				if (!data) throw new Error(changed);
 				const existing = occupied.get(c.to);
-				if (existing) await this.vault.modifyBinary((await this.read(c.to, existing.before)).file, data);
-				else await this.vault.createBinary(c.to, data);
+				if (existing) await this.vacate(run, existing);
+				const dates = c.undo?.dates ?? (run.action === "rename" ? item.dates : undefined);
+				if (await this.disk.exists(c.to)) throw new Error(c.to + " is already taken.");
+				await this.vault.createBinary(c.to, data, dates);
 			}
 			await this.read(c.to, item.after);
 		}
-		for (const patch of patches) await this.writeNote(patch);
-		const leaving = [...occupied].filter(([path]) => !kept.has(path));
-		if (!leaving.length) return;
-		// Someone may link to a picture while it is being replaced. Other edits must not undo a long run.
+		for (const patch of patches)
+			await this.writeNote(patch, async () => {
+				const file = this.vault.getFileByPath(patch.path);
+				if (!file) throw new Error("Cannot find " + patch.path);
+				const note = await this.catalog.note(file, true);
+				for (const item of run.items) item.marks = item.marks.filter((m) => m.note !== patch.path);
+				const [next] = patchNotes([note], changes, run.items, paths, true);
+				Object.assign(patch, next ?? { before: note.text, after: note.text, edits: [] });
+				// Publish the exact new preimage before attempting the conditional write again.
+				await this.publish(pending, JSON.stringify(journal));
+			});
+
+		await stillUnlinked();
+		for (const item of leaving.values()) {
+			if (item.currentPath) await this.read(item.currentPath, item.after);
+			await this.vacate(run, item);
+			if (item.currentPath) await this.read(item.currentPath, item.after);
+			await stillUnlinked();
+		}
+		return stillUnlinked;
+	}
+	private linkGuard({ run, patches }: Journal) {
+		const occupied = new Map(run.items.filter((i) => !i.added).map((i) => [i.originalPath, i]));
+		const kept = new Set(run.items.map((i) => i.currentPath));
+		const leaving = new Map([...occupied].filter(([path]) => !kept.has(path)));
+
+		const names = new Set([...leaving.keys()].map((p) => p.split("/").pop()!.toLowerCase()));
+		const written = new Map(patches.map((p) => [p.path, p]));
 		let checked = -1;
 		const stillUnlinked = async () => {
-			while (checked !== this.catalog.revision) {
+			while (leaving.size && checked !== this.catalog.revision) {
+				const since = checked;
 				checked = this.catalog.revision;
-				for (const note of await this.catalog.notes())
-					for (const { path, target } of note.refs)
-						if (path && occupied.has(path) && !kept.has(path) && !kept.has(target))
-							throw new Error(note.file.path + " still has a link to this picture.");
+				for (const note of await this.catalog.notes(undefined, since)) {
+					// Obsidian can still report the old links for the exact text we just wrote.
+					if (written.get(note.file.path)?.after !== note.text)
+						for (const path of note.unknown.keys())
+							if (leaving.has(path)) throw new LinkedPicture(note.file.path);
+					for (const { path, target, web } of note.refs) {
+						if (web || kept.has(target)) continue;
+						const raw = target.replace(/^\//, "");
+						if (
+							path
+								? leaving.has(path)
+								: leaving.has(raw) ||
+									leaving.has(relativePath(note.file.path, target)) ||
+									names.has(raw.toLowerCase())
+						)
+							throw new LinkedPicture(note.file.path);
+					}
+				}
 			}
 		};
-		// History cannot bring back a picture that leaves while originals are off, or one whose adding is undone.
-		const last = !!run.undoOf || this.settings().originals.keep === "never";
-		for (const [path, item] of leaving) {
-			if (item.currentPath) await this.read(item.currentPath, item.after);
-			const { file } = await this.read(path, item.before);
-			await stillUnlinked();
-			if (last && item.currentPath === null) await this.catalog.app.fileManager.trashFile(file);
-			else await this.removeVerified(file);
-		}
+		return { occupied, leaving, stillUnlinked };
 	}
 	restore(id: string, ids?: string[]): Promise<RestoreResult> {
 		return this.exclusive(async () => {

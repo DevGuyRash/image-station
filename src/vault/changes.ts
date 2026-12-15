@@ -1,6 +1,6 @@
 import type { Recipe, Run, RunItem } from "../contracts";
 import type { Note } from "./library";
-import { retarget } from "./links";
+import { retarget, type Link } from "./links";
 
 export interface Change {
 	from: string | null;
@@ -21,6 +21,7 @@ interface Mark {
 	total: number;
 	raw: string;
 	written: string;
+	kind?: Link["kind"];
 }
 export interface Entry extends RunItem {
 	before?: string;
@@ -28,6 +29,8 @@ export interface Entry extends RunItem {
 	recipe?: Recipe;
 	marks: Mark[];
 	added: boolean;
+	replacement?: boolean;
+	dates?: { mtime: number; ctime: number };
 }
 export interface RecordRun extends Run {
 	items: Entry[];
@@ -45,7 +48,10 @@ export interface Patch {
 	after: string;
 	edits: Replacement[];
 }
-export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], paths: string[]) {
+export function unsupportedLink(note: string, path: string) {
+	return note + " has a link to " + path + " that Image Station cannot update. Check that link first.";
+}
+export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], paths: string[], partial = false) {
 	const moved = new Map<string, number>(),
 		web = new Map<string, number>(),
 		recover = new Map<string, Mark[]>();
@@ -73,7 +79,8 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 		counts.set(name, (counts.get(name) ?? 0) + 1);
 	}
 	const patches: Patch[] = [];
-	for (const { file, text, refs } of notes) {
+	for (const { file, text, refs, unknown } of notes) {
+		for (const path of unknown.keys()) if (moved.has(path)) throw new Error(unsupportedLink(file.path, path));
 		const edits: Replacement[] = [];
 		const special = new Map<number, string>();
 		const provenance = new Map<number, Mark>();
@@ -89,7 +96,9 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 			const c = id === undefined ? undefined : changes[id];
 			let next = special.get(index);
 			if (c && id !== undefined) {
-				const mark = c.undo?.marks.find((m) => m.note === file.path && m.written === link.raw);
+				const matches = c.undo?.marks.filter((m) => m.note === file.path && m.written === link.raw) ?? [];
+				const rank = matches.length ? refs.slice(0, index).filter((r) => r.raw === link.raw).length : 0;
+				const mark = matches.find((m) => m.ordinal === rank && (!m.kind || m.kind === link.kind));
 				const unique = !!c.to && counts.get(c.to.split("/").pop()!.toLowerCase()) === 1;
 				if (mark && !c.to && refs.filter((r) => r.raw === link.raw).length !== mark.total)
 					throw new Error(file.path + " has new links to this picture.");
@@ -100,7 +109,14 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 						? retarget(link, file.path, c.to, unique && !(c.merge && link.target === c.to.split("/").pop()))
 						: undefined);
 				if (next !== undefined && next !== link.raw) {
-					const origin = { note: file.path, ordinal: 0, total: 0, raw: link.raw, written: next };
+					const origin = {
+						note: file.path,
+						ordinal: 0,
+						total: 0,
+						raw: link.raw,
+						written: next,
+						kind: link.kind,
+					};
 					entries[id]!.marks.push(origin);
 					provenance.set(index, origin);
 				}
@@ -140,7 +156,7 @@ export function patchNotes(notes: Note[], changes: Change[], entries: Entry[], p
 		}
 	}
 	for (const [i, c] of changes.entries())
-		if (c.source && !entries[i]!.marks.length)
+		if (!partial && c.source && !entries[i]!.marks.length)
 			throw new Error("The web link changed. Check the note and try again.");
 	return patches;
 }
