@@ -2,6 +2,134 @@
 
 /* display: how pictures look inside notes */
 
+/*
+ * src/display/paint.ts sets these classes and the two lengths. :not(#image-station) matches everything and only adds
+ * weight, so the rules win over Obsidian's and a theme's. While someone drags the resize corner, Obsidian writes a
+ * width attribute on every move, and the sizes step aside for it.
+ */
+
+/* The picture, carrying its own width. */
+.image-station-media.image-station-sized:not(#image-station, .is-resizing [width]) {
+	width: auto;
+	min-width: 0;
+	max-width: var(--image-station-width, 100%);
+	height: auto;
+	max-height: var(--image-station-height, none);
+	object-fit: contain;
+}
+
+.image-station-media.image-station-exact:not(#image-station, .is-resizing [width]) {
+	width: var(--image-station-width);
+	max-height: none;
+}
+
+.image-station-media.image-station-pending:not(#image-station, .is-resizing [width]) {
+	height: var(--image-station-height);
+}
+
+/* Live preview: the hugging element carries the width and the picture fills it. */
+.image-station-hug:not(#image-station) {
+	width: fit-content;
+}
+
+.image-station-hug.image-station-sized:not(#image-station, .is-resizing) {
+	display: inline-block;
+	max-width: var(--image-station-width);
+}
+
+.image-station-hug.image-station-exact:not(#image-station, .is-resizing) {
+	width: var(--image-station-width);
+}
+
+.image-station-hug.image-station-sized:not(#image-station) .image-wrapper,
+.image-station-hug:not(#image-station) .image-station-media {
+	display: block;
+}
+
+.image-station-hug:not(#image-station) .image-station-media.image-station-sized:not(.is-resizing [width]) {
+	max-width: 100%;
+}
+
+.image-station-hug:not(#image-station) .image-station-media.image-station-exact:not(.is-resizing [width]) {
+	width: 100%;
+}
+
+.cm-content > .image-station-hug:not(#image-station) {
+	display: block;
+}
+
+/* Aligned and captioned pictures stand on their own line. */
+.image-station-line:not(#image-station) {
+	display: block;
+	width: auto;
+	margin-inline: 0;
+}
+
+.image-station-aligned.image-station-media:not(#image-station),
+.image-station-aligned.image-station-hug:not(#image-station) {
+	display: block;
+	margin-inline: auto;
+}
+
+.image-station-aligned.image-station-left:not(#image-station) {
+	margin-left: 0;
+	text-align: left;
+}
+
+.image-station-aligned.image-station-center:not(#image-station) {
+	text-align: center;
+}
+
+.image-station-aligned.image-station-right:not(#image-station) {
+	margin-right: 0;
+	text-align: right;
+}
+
+/* Obsidian forbids margins on live preview blocks, so a picture on its own there is moved instead. */
+.cm-content > .image-station-hug.image-station-center:not(#image-station) {
+	position: relative;
+	inset-inline-start: 50%;
+	transform: translateX(-50%);
+}
+
+.cm-content > .image-station-hug.image-station-right:not(#image-station, :dir(rtl)) {
+	position: relative;
+	left: 100%;
+	transform: translateX(-100%);
+}
+
+.cm-content > .image-station-hug.image-station-center:not(#image-station):dir(rtl) {
+	transform: translateX(50%);
+}
+
+.cm-content > .image-station-hug.image-station-left:not(#image-station):dir(rtl) {
+	position: relative;
+	right: 100%;
+	transform: translateX(100%);
+}
+
+.image-station-caption {
+	display: block;
+	margin-block: var(--size-4-2) var(--size-4-3);
+	color: var(--text-muted);
+	font-size: var(--font-smaller);
+	line-height: var(--line-height-tight);
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+
+@media print {
+	/* A page is the window here, so heights in vh are already shares of the page. */
+	.image-station-media.image-station-sized {
+		break-inside: avoid;
+	}
+
+	.image-station-caption {
+		break-before: avoid;
+	}
+}
+
 /* ui: the station, dialogs and menus. Colours and type come from the person's theme. */
 
 .ims-hidden {
