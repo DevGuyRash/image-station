@@ -106,7 +106,7 @@ export class StationView extends ItemView {
 			over(false);
 			void readDrop(this.app, this.plugin.library, event).then(({ files, arrivals }) => {
 				if (!files.length && !arrivals.length) {
-					this.plugin.announce("There were no pictures in what you dropped.");
+					void this.plugin.announce("There were no pictures in what you dropped.");
 					return;
 				}
 				if (this.tab !== "optimize") this.show("optimize");

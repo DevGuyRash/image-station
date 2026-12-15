@@ -508,16 +508,18 @@ export class LibraryTab extends Component {
 			);
 			return;
 		}
-		const keeps = this.plugin.settings.originals.keep !== "never";
+		const { originals } = this.plugin.settings;
 		const sure = await confirm(this.plugin.app, {
 			title: `Delete ${countPictures(unused.length)}?`,
 			detail: [
 				staying
 					? `${countPictures(staying)} will stay because notes still use ${staying === 1 ? "it" : "them"}.`
 					: "No note uses them.",
-				keeps
-					? "You can put them back from History."
-					: "Originals are not kept, so they go to your trash instead.",
+				originals.keep === "never"
+					? "Originals are not kept, so they go to your trash instead."
+					: originals.keep === "days"
+						? `You can put them back from History for ${originals.days} days. After that they are gone.`
+						: "You can put them back from History.",
 			].join(" "),
 			action: "Delete",
 			destructive: true,

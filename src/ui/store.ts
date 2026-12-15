@@ -98,7 +98,7 @@ export class StationStore extends Events {
 			const { items, runId, notesUpdated } = await job.done;
 			settled.push(...items.map(rename));
 			this.items = [...settled, ...rest];
-			if (runId) this.runIds.push(runId);
+			if (runId && (await this.plugin.canPutBack(runId))) this.runIds.push(runId);
 			this.notesUpdated += notesUpdated;
 		};
 		if (arrivals.length) {

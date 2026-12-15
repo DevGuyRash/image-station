@@ -33,7 +33,11 @@ export function describeDay(time: number, now = Date.now()): string {
 	const clock = new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 	if (days === 0) return `Today, ${clock}`;
 	if (days === 1) return `Yesterday, ${clock}`;
-	return `${new Date(time).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" })}, ${clock}`;
+	return `${describeDate(time)}, ${clock}`;
+}
+
+export function describeDate(time: number): string {
+	return new Date(time).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
 }
 
 const HEIGHT_UNITS: Partial<Record<SizeValue["unit"], string>> = {

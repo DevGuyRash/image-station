@@ -71,7 +71,7 @@ export class IncomingPictures {
 				problems.push(`${name}: ${errorText(error)}`);
 			}
 		}
-		if (problems.length) plugin.announce(problems.join("\n"));
+		if (problems.length) void plugin.announce(problems.join("\n"));
 		// When nothing could be saved, whatever the paste would have replaced comes back.
 		const text = embeds.length ? embeds.join("\n") : selected;
 		const start = editor.getValue().indexOf(marker);

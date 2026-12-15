@@ -101,7 +101,7 @@ export class RenameModal extends Modal {
 		if (!changes.length) return;
 		try {
 			const run = await this.plugin.actions.rename(changes);
-			this.plugin.announce(`Renamed ${countPictures(run.items.length)}.`, run.id);
+			void this.plugin.announce(`Renamed ${countPictures(run.items.length)}.`, run.id);
 		} catch (error) {
 			new Notice(errorText(error), 10_000);
 		}

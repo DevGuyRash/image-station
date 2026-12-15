@@ -15,6 +15,7 @@ import { DEFAULT_SETTINGS, readSettings } from "./settings";
 import { ViewModal } from "./ui/compare-modal";
 import { openEditor } from "./ui/editor-modal";
 import { countPictures, describeChange, errorText, formatBytes } from "./ui/format";
+import { canRestore } from "./ui/history-tab";
 import { IncomingPictures } from "./ui/incoming";
 import { PictureMenus } from "./ui/menus";
 import { StationSettingTab } from "./ui/settings-tab";
@@ -57,7 +58,7 @@ export default class ImageStation extends Plugin {
 			}),
 		);
 		this.app.workspace.onLayoutReady(
-			() => void this.history.prune().catch((error: unknown) => this.announce(errorText(error))),
+			() => void this.history.prune().catch((error: unknown) => void this.announce(errorText(error))),
 		);
 	}
 
@@ -134,7 +135,7 @@ export default class ImageStation extends Plugin {
 
 	openOptimize(files: TFile[]): void {
 		if (this.station.busy) {
-			this.announce("The station is still working on another list. Add these when it is done.");
+			void this.announce("The station is still working on another list. Add these when it is done.");
 			return;
 		}
 		this.station.clear();
@@ -145,7 +146,7 @@ export default class ImageStation extends Plugin {
 	async optimizeNote(note: TFile): Promise<void> {
 		const files = await this.library.picturesIn(note);
 		if (files.length) this.openOptimize(files);
-		else this.announce(`There are no pictures in ${note.basename}.`);
+		else void this.announce(`There are no pictures in ${note.basename}.`);
 	}
 
 	lastNote(): TFile | null {
@@ -165,14 +166,17 @@ export default class ImageStation extends Plugin {
 			const done = items.filter(({ status }) => status === "done");
 			const first = items[0];
 			if (!done.length) {
-				this.announce(first?.detail ?? "Nothing needed changing.");
+				void this.announce(first?.detail ?? "Nothing needed changing.");
 				return;
 			}
 			const before = done.reduce((sum, { sizeBefore }) => sum + sizeBefore, 0);
 			const after = done.reduce((sum, { sizeAfter }) => sum + (sizeAfter ?? 0), 0);
-			this.announce(`${formatBytes(before)} to ${formatBytes(after)}, ${describeChange(before, after)}.`, runId);
+			void this.announce(
+				`${formatBytes(before)} to ${formatBytes(after)}, ${describeChange(before, after)}.`,
+				runId,
+			);
 		} catch (error) {
-			this.announce(errorText(error));
+			void this.announce(errorText(error));
 		} finally {
 			working.hide();
 		}
@@ -184,18 +188,16 @@ export default class ImageStation extends Plugin {
 			const lines = [restored ? `Put back ${countPictures(restored)}.` : "Nothing was put back."];
 			for (const { path, reason } of skipped.slice(0, 5)) lines.push(`${path}: ${reason}`);
 			if (skipped.length > 5) lines.push(`and ${skipped.length - 5} more.`);
-			this.announce(lines.join("\n"));
+			void this.announce(lines.join("\n"));
 		} catch (error) {
-			this.announce(errorText(error));
+			void this.announce(errorText(error));
 		}
 	}
 
 	private async undoLast(): Promise<void> {
-		const run = (await this.history.runs()).find(({ items }) =>
-			items.some((item) => !item.restored && item.hasOriginal),
-		);
+		const run = (await this.history.runs()).find(({ items }) => items.some(canRestore));
 		if (run) await this.putBack(run.id);
-		else this.announce("There is nothing to put back.");
+		else void this.announce("There is nothing to put back.");
 	}
 
 	addSizeRule(folder: string): void {
@@ -228,9 +230,15 @@ export default class ImageStation extends Plugin {
 		return openEditor(this, file);
 	}
 
-	/** A message, with a button to put the change back when there is one. */
-	announce(message: string, runId: string | null = null): void {
-		if (!runId) {
+	/** Whether anything from a run can still be put back. */
+	async canPutBack(runId: string): Promise<boolean> {
+		const run = (await this.history.runs()).find(({ id }) => id === runId);
+		return run?.items.some(canRestore) ?? false;
+	}
+
+	/** A message, with a button to put the change back when that is possible. */
+	async announce(message: string, runId: string | null = null): Promise<void> {
+		if (!runId || !(await this.canPutBack(runId).catch(() => false))) {
 			new Notice(message, 6000);
 			return;
 		}

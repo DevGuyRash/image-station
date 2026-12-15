@@ -71,7 +71,7 @@ export class StationSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Keep originals",
-				desc: "Every changed picture can be put back for this long. Originals live in a hidden folder in your vault.",
+				desc: "Changes you make from now on can be put back for this long. Earlier ones keep the time they were given. Originals live in a hidden folder in your vault.",
 				aliases: ["backup", "undo", "restore"],
 				render: (setting) => {
 					setting.addDropdown((dropdown) =>

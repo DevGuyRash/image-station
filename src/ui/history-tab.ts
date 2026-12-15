@@ -3,7 +3,7 @@ import type { Run, RunAction, RunItem } from "../contracts";
 import type ImageStation from "../main";
 import { CompareModal } from "./compare-modal";
 import { confirm } from "./dialogs";
-import { countNotes, countPictures, describeChange, describeDay, formatBytes } from "./format";
+import { countNotes, countPictures, describeChange, describeDate, describeDay, formatBytes } from "./format";
 import { createThumb } from "./thumb";
 
 const TITLES: Record<RunAction, string> = {
@@ -58,7 +58,7 @@ export class HistoryTab extends Component {
 		if (stored) {
 			head.createEl("button", { text: "Delete the originals" }).addEventListener(
 				"click",
-				() => void this.clear(stored),
+				() => void this.clear(stored, runs),
 			);
 		}
 		for (const run of runs) this.renderRun(run);
@@ -66,15 +66,21 @@ export class HistoryTab extends Component {
 
 	private policyText(): string {
 		const { originals } = this.plugin.settings;
-		if (originals.keep === "forever") return "They are kept until you delete them.";
-		if (originals.keep === "never") return "New changes will not keep originals.";
-		return `They are kept for ${originals.days} days.`;
+		if (originals.keep === "forever") return "New ones are kept until you delete them.";
+		if (originals.keep === "never") return "New changes do not keep originals.";
+		return `New ones are kept for ${originals.days} days.`;
 	}
 
-	private async clear(stored: number): Promise<void> {
+	private async clear(stored: number, runs: Run[]): Promise<void> {
+		const gone = runs.flatMap(({ items }) => items).filter((item) => canRestore(item) && item.currentPath === null);
 		const sure = await confirm(this.plugin.app, {
 			title: "Delete the stored originals?",
-			detail: `This frees ${formatBytes(stored)}. Pictures stay as they are now, and past changes can no longer be put back.`,
+			detail: [
+				`This frees ${formatBytes(stored)}. Pictures stay as they are now, and past changes can no longer be put back.`,
+				gone.length
+					? `${countPictures(gone.length)} you removed from the vault may exist nowhere else, and cannot be brought back after this.`
+					: "",
+			].join(" "),
 			action: "Delete the originals",
 			destructive: true,
 		});
@@ -96,9 +102,10 @@ export class HistoryTab extends Component {
 		const facts = [describeDay(run.startedAt)];
 		if (before && after && before !== after) facts.push(`${formatBytes(before)} to ${formatBytes(after)}`);
 		if (run.notesUpdated) facts.push(`links updated in ${countNotes(run.notesUpdated)}`);
+		const restorable = run.items.filter(canRestore);
+		if (restorable.length && run.keptUntil) facts.push(`kept until ${describeDate(run.keptUntil)}`);
 		text.createDiv({ cls: "ims-run-facts", text: facts.join(", ") });
 
-		const restorable = run.items.filter(canRestore);
 		if (restorable.length) {
 			const button = summary.createEl("button", {
 				text: restorable.length > 1 ? "Put them back" : "Put it back",
@@ -160,7 +167,7 @@ export class HistoryTab extends Component {
 	}
 }
 
-function canRestore(item: RunItem): boolean {
+export function canRestore(item: RunItem): boolean {
 	return !item.restored && item.hasOriginal;
 }
 
