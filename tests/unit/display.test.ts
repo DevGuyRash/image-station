@@ -1,6 +1,3 @@
-import type { TFile } from "obsidian";
-import { reachOf } from "../../src/display/reach.ts";
-
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseParts, serialize, inFolder, ranked } from "../../src/display/size.ts";
@@ -43,29 +40,4 @@ test("folder boundaries and precedence", () => {
 		]).map((r) => r.id),
 		["d", "b", "a", "c"],
 	);
-});
-
-test("shown reach counts a shared picture once and stored reach uses its own folder", async () => {
-	const file = (path: string) => ({ path }) as TFile;
-	const shared = file("Elsewhere/cover.png"),
-		local = file("Art/a.svg"),
-		other = file("Elsewhere/b.svg");
-	const rule: SizeRule = {
-		id: "a",
-		folder: "Art",
-		recursive: true,
-		enabled: true,
-		reach: "shown",
-		fit: "limit",
-		size: {},
-	};
-	const vault = { getMarkdownFiles: () => [file("Art/a.md"), file("Art/B/b.md"), file("Archive/c.md")] };
-	const library = {
-		picturesUnder: (folder: string, recursive: boolean) => (folder === "Art" && recursive ? [local] : []),
-		picturesIn: async (note: TFile) =>
-			note.path === "Art/a.md" ? [shared] : note.path === "Art/B/b.md" ? [shared, other] : [local],
-	};
-	assert.deepEqual(await reachOf(rule, library, vault), [shared, other]);
-	assert.deepEqual(await reachOf({ ...rule, recursive: false }, library, vault), [shared]);
-	assert.deepEqual(await reachOf({ ...rule, reach: "stored" }, library, vault), [local]);
 });

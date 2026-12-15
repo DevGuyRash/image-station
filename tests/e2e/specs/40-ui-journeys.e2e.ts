@@ -142,6 +142,27 @@ describe("the station", () => {
 		expect(Math.abs((await shownPicture().getSize("width")) - quarter)).toBeLessThan(2);
 	});
 
+	it("leaves a picture where its link puts it when only the size changes", async () => {
+		await createPicture("Tall/tall.png", 600, 1800);
+		await createNote("Look.md", "![[tall.png|right]]\n");
+		await withPlugin(async (plugin) => {
+			plugin.addSizeRule("Tall");
+			const rule = plugin.settings.sizeRules.at(-1)!;
+			rule.size = { height: { value: 20, unit: "vh" }, align: "center" };
+			await plugin.saveSettings();
+		});
+		await openNote("Look.md");
+		await shownPicture().waitForDisplayed();
+		await openPictureMenu(shownPicture());
+		await chooseMenuItem("Picture size");
+		await $(".ims-popover").waitForDisplayed();
+		await press("Medium", ".ims-popover");
+		await press("Save", ".ims-popover");
+		await browser.waitUntil(async () => (await readNote("Look.md")) === "![[tall.png|right|50%]]\n", {
+			timeoutMsg: "the link was not written as expected",
+		});
+	});
+
 	it("offers the picture menu in callouts and embedded notes, without zooming", async () => {
 		await createPicture("photo.png", 400, 300);
 		await createNote("Inner.md", "![[photo.png]]\n");
@@ -314,6 +335,40 @@ describe("the station", () => {
 		const added = (await paths()).find((path) => path.includes("Pasted image"))!;
 		expect(await size(added)).toBeGreaterThan(0);
 		expect(added).not.toMatch(/\.png$/);
+	});
+
+	it("gives back the selected words when a pasted picture cannot be saved", async () => {
+		await withPlugin(async (plugin) => {
+			plugin.settings.optimizeOnAdd = true;
+			await plugin.saveSettings();
+		});
+		await createNote("Diary.md", "before text to keep after\n");
+		await openNote("Diary.md", "source");
+		await browser.executeObsidian(async ({ app }) => {
+			const { vault } = app;
+			const { createBinary } = vault;
+			// A full disk, for as long as this paste takes.
+			vault.createBinary = () => Promise.reject(new Error("The disk is full."));
+			(window as unknown as { restoreDisk(): void }).restoreDisk = () => void (vault.createBinary = createBinary);
+			const editor = app.workspace.activeEditor!.editor!;
+			editor.setSelection({ line: 0, ch: 7 }, { line: 0, ch: 19 });
+			const transfer = new DataTransfer();
+			const canvas = new OffscreenCanvas(60, 40);
+			canvas.getContext("2d")!.fillRect(0, 0, 60, 40);
+			transfer.items.add(new File([await canvas.convertToBlob()], "image.png", { type: "image/png" }));
+			activeDocument
+				.querySelector(".workspace-leaf.mod-active .cm-content")!
+				.dispatchEvent(
+					new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }),
+				);
+		});
+		try {
+			const text = () => browser.executeObsidian(({ app }) => app.workspace.activeEditor!.editor!.getValue());
+			await browser.waitUntil(async () => !(await text()).includes("%%adding"));
+			expect(await text()).toBe("before text to keep after\n");
+		} finally {
+			await browser.execute(() => (window as unknown as { restoreDisk(): void }).restoreDisk());
+		}
 	});
 
 	it("renames a picture from the library and keeps its links", async () => {

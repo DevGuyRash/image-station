@@ -302,6 +302,16 @@ export interface PictureLink {
 	element: HTMLElement;
 }
 
+export type SizeSource = "link" | "note" | "rule" | "none";
+
+export interface SizeExplanation {
+	size: PictureSize;
+	/** Where the width and height come from, or the place when neither is set. */
+	source: SizeSource;
+	alignSource: SizeSource;
+	rule?: SizeRule;
+}
+
 /**
  * Precedence, per property (width and height together, align on its own):
  * the link itself, then the note's `image-size` property, then the most specific enabled rule
@@ -310,10 +320,13 @@ export interface PictureLink {
 export interface Display {
 	/** Call after settings change; repaints every open note. */
 	refresh(): void;
-	/** Pictures a rule reaches right now. */
-	reachOf(rule: SizeRule): Promise<TFile[]>;
+	/**
+	 * Pictures in a rule's reach: those it sizes or places somewhere, and those that follow something closer instead.
+	 * A rule that is turned off is judged as if it were on.
+	 */
+	reachOf(rule: SizeRule): Promise<{ changed: TFile[]; kept: TFile[] }>;
 	/** The size in force for a picture on screen and where it comes from. */
-	explain(element: HTMLElement): { size: PictureSize; source: "link" | "note" | "rule" | "none"; rule?: SizeRule };
+	explain(element: HTMLElement): SizeExplanation;
 	/** The embed element for something inside or around it, or null. */
 	findPicture(target: EventTarget | null): PictureLink | null;
 	/** Rewrites the size in the link that produced this element. Null removes it. Keeps captions. */

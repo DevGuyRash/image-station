@@ -49,6 +49,7 @@ export class IncomingPictures {
 		const { plugin } = this;
 		const note = info.file;
 		const marker = `%%adding ${countPictures(files.length)} ${Date.now()}-${this.next++}%%`;
+		const selected = editor.getSelection();
 		editor.replaceSelection(marker);
 		const sourcePath = note?.path ?? "";
 		const embeds: string[] = [];
@@ -71,7 +72,8 @@ export class IncomingPictures {
 			}
 		}
 		if (problems.length) plugin.announce(problems.join("\n"));
-		const text = embeds.join("\n");
+		// When nothing could be saved, whatever the paste would have replaced comes back.
+		const text = embeds.length ? embeds.join("\n") : selected;
 		const start = editor.getValue().indexOf(marker);
 		if (start >= 0) editor.replaceRange(text, editor.offsetToPos(start), editor.offsetToPos(start + marker.length));
 		else if (note) await plugin.app.vault.process(note, (content) => content.replace(marker, () => text));

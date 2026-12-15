@@ -1,9 +1,9 @@
 import { MarkdownView, getLinkpath, type Plugin, type TFile } from "obsidian";
-import type { Display, Library, SettingsSource, PictureSize } from "../contracts";
+import type { Display, Library, SettingsSource, PictureSize, SizeExplanation } from "../contracts";
 import { reachOf } from "./reach";
 import { edit, type Section } from "./edit";
 import { paint, clear, writtenAlt } from "./paint";
-import { hasDimensions, inFolder, parseParts, ranked } from "./size";
+import { hasDimensions, matching, noteSize, parseParts, ranked } from "./size";
 
 const embeds = ".image-embed,.video-embed";
 const selector = "img:not(.cm-widgetBuffer,.emoji),video";
@@ -80,15 +80,8 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 		if (height > 0) link.height = { value: height, unit: "px" };
 		const property: unknown = note ? cache.getFileCache(note)?.frontmatter?.["image-size"] : undefined;
 		if (note) properties.set(note, property);
-		const front = parseParts(
-			(typeof property === "number" || typeof property === "string" ? String(property) : "").split(/[\s|]+/),
-		).size;
-		const matches = rules.filter((rule) => {
-			const path = rule.reach === "shown" ? note?.path : file?.path;
-			return !!path && inFolder(path, rule.folder, rule.recursive);
-		});
-		const dimensions = matches.find((r) => hasDimensions(r.size));
-		const alignment = matches.find((r) => r.size.align);
+		const front = noteSize(property);
+		const { dimensions, alignment } = matching(rules, file?.path, note?.path);
 		const align = link.align ?? front.align ?? alignment?.size.align;
 		const layers = [
 			{ source: "link", size: link },
@@ -96,10 +89,11 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 			{ source: "rule", size: dimensions?.size ?? {} },
 		] as const;
 		const winner = layers.find((layer) => hasDimensions(layer.size));
-		const source = winner?.source ?? (link.align ? "link" : front.align ? "note" : align ? "rule" : "none");
+		const alignSource = link.align ? "link" : front.align ? "note" : align ? "rule" : "none";
+		const source = winner?.source ?? alignSource;
 		const size: PictureSize = { ...winner?.size };
 		if (align) size.align = align;
-		const explanation: ReturnType<Display["explain"]> = { size, source };
+		const explanation: SizeExplanation = { size, source, alignSource };
 		if (source === "rule") explanation.rule = winner ? dimensions : alignment;
 		const preview = previews.get(media);
 		const native = width > 0 && (!link.height || height > 0);
@@ -199,10 +193,12 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 			rules = ranked(settings().sizeRules);
 			repaint();
 		},
-		reachOf: (rule) => reachOf(rule, library, vault),
+		reachOf: (rule) => reachOf(rule, settings().sizeRules, library, app),
 		explain(element) {
 			const media = mediaOf(element);
-			return media ? resolve(media, noteOf(media)).explanation : { source: "none", size: {} };
+			return media
+				? resolve(media, noteOf(media)).explanation
+				: { source: "none", alignSource: "none", size: {} };
 		},
 		findPicture(target) {
 			if (!target || !("closest" in target)) return null;

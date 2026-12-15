@@ -18,7 +18,8 @@ const READY_MADE = (Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((value
 export class SizePopover extends Component {
 	private panel!: HTMLElement;
 	private size: PictureSize;
-	private readonly fromLink: boolean;
+	/** Which parts are already written on the link. */
+	private readonly onLink: { size: boolean; place: boolean };
 	private sizeTouched = false;
 	private placeTouched = false;
 	private settled = false;
@@ -29,9 +30,9 @@ export class SizePopover extends Component {
 		private readonly link: PictureLink,
 	) {
 		super();
-		const { size, source } = plugin.display.explain(link.element);
+		const { size, source, alignSource } = plugin.display.explain(link.element);
 		this.size = { ...size };
-		this.fromLink = source === "link";
+		this.onLink = { size: source === "link", place: alignSource === "link" };
 	}
 
 	override onload(): void {
@@ -147,7 +148,7 @@ export class SizePopover extends Component {
 
 		if (!this.sizeTouched && !this.placeTouched) panel.createDiv({ cls: "ims-row-note", text: this.origin() });
 		const buttons = panel.createDiv({ cls: "ims-popover-buttons" });
-		if (this.fromLink)
+		if (this.onLink.size || this.onLink.place)
 			buttons
 				.createEl("button", { text: "Remove this size" })
 				.addEventListener("click", () => void this.save(null));
@@ -168,17 +169,17 @@ export class SizePopover extends Component {
 	/** Only what was changed here goes on the link; the rest keeps following the note or folder. */
 	private chosen(): PictureSize {
 		const size: PictureSize = {};
-		if (this.sizeTouched || this.fromLink) {
+		if (this.sizeTouched || this.onLink.size) {
 			size.height = this.size.height;
 			size.width = this.size.width;
 		}
-		if (this.placeTouched || this.fromLink) size.align = this.size.align;
+		if (this.placeTouched || this.onLink.place) size.align = this.size.align;
 		return size;
 	}
 
 	private async save(size: PictureSize | null): Promise<void> {
 		const empty = !size || (!size.height && !size.width && !size.align);
-		if (empty && !this.fromLink) {
+		if (empty && !this.onLink.size && !this.onLink.place) {
 			this.close();
 			return;
 		}

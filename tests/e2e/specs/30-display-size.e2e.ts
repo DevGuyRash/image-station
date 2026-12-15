@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { browser, expect } from "@wdio/globals";
 import type ImageStation from "../../../src/main";
+import type { SizeRule } from "../../../src/contracts";
 type Host = { plugins: { plugins: { "image-station": ImageStation } } };
 describe("picture display", () => {
 	before(async () => {
@@ -305,13 +306,78 @@ describe("picture display", () => {
 		});
 		expect(result).toEqual([132, "Board.canvas"]);
 	});
+	it("tells pictures a folder setting changes from those with a closer size", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { plugins } = (app as unknown as Host).plugins;
+			const plugin = plugins["image-station"];
+			const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 60"/>';
+			for (const folder of ["Reach", "Reach/Deep", "Away"]) await app.vault.createFolder(folder);
+			for (const name of [
+				"Reach/plain",
+				"Reach/sized",
+				"Reach/both",
+				"Reach/unused",
+				"Reach/Deep/deep",
+				"Away/far",
+			])
+				await app.vault.create(name + ".svg", svg);
+			const indexed = new Promise<void>((resolve) => {
+				const ref = app.metadataCache.on("changed", (file) => {
+					if (file.path !== "Reach/Last.md") return;
+					app.metadataCache.offref(ref);
+					resolve();
+				});
+			});
+			await app.vault.create(
+				"Reach/Note.md",
+				"![[plain.svg]] ![[sized.svg|300]] ![[both.svg|20%]] ![[deep.svg]] ![[far.svg]]",
+			);
+			await app.vault.create("Reach/Set.md", "---\nimage-size: 40%\n---\n![[plain.svg]]");
+			await app.vault.create("Reach/Last.md", "![[both.svg|Both]]");
+			await indexed;
+			const base = { enabled: true, recursive: true, reach: "stored", fit: "limit" } as const;
+			const size = { height: { value: 50, unit: "vh" } } as const;
+			const wide: SizeRule = { ...base, id: "wide", folder: "Reach", size };
+			const deep: SizeRule = { ...base, id: "deep", folder: "Reach/Deep", size };
+			const shown: SizeRule = { ...base, id: "shown", folder: "Reach", reach: "shown", size };
+			const before = plugin.settings.sizeRules;
+			const names = async (rule: SizeRule) => {
+				const { changed, kept } = await plugin.display.reachOf(rule);
+				return [changed, kept].map((files) => files.map((file) => file.basename).sort());
+			};
+			plugin.settings.sizeRules = [wide, deep];
+			const rows = [await names(wide)];
+			wide.enabled = false;
+			rows.push(await names(wide));
+			wide.size = { align: "center" };
+			rows.push(await names(wide));
+			plugin.settings.sizeRules = [shown];
+			rows.push(await names(shown));
+			plugin.settings.sizeRules = before;
+			return rows;
+		});
+		expect(result).toEqual([
+			[
+				["both", "plain", "unused"],
+				["deep", "sized"],
+			],
+			[
+				["both", "plain", "unused"],
+				["deep", "sized"],
+			],
+			[["both", "deep", "plain", "sized", "unused"], []],
+			[["both", "deep", "far", "plain"], ["sized"]],
+		]);
+	});
 	if (process.env.IMAGE_STATION_E2E_PROFILE !== "mobile")
 		it("keeps sizes across scroll and refresh in a separate window", async () => {
+			// On its own, because the driver may send the next call twice while a window is opening.
+			await browser.executeObsidian(async ({ app }) => {
+				const pictures = Array.from({ length: 100 }, (_, n) => "![[tower.svg|Picture " + n + "|152px]]");
+				await app.vault.create("Long.md", pictures.join("\n\n"));
+			});
 			const result = await browser.executeObsidian(async ({ app }) => {
-				const file = await app.vault.create(
-					"Long.md",
-					Array.from({ length: 100 }, (_, n) => "![[tower.svg|Picture " + n + "|152px]]").join("\n\n"),
-				);
+				const file = app.vault.getFileByPath("Long.md")!;
 				const leaf = app.workspace.openPopoutLeaf();
 				try {
 					await leaf.openFile(file);

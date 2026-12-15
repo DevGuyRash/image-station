@@ -1,17 +1,46 @@
-import type { TFile, Vault } from "obsidian";
-import type { Library, SizeRule } from "../contracts";
-import { inFolder } from "./size";
+import { getLinkpath, type App, type TFile } from "obsidian";
+import type { Library, PictureSize, SizeRule } from "../contracts";
+import { hasDimensions, inFolder, matching, noteSize, parseParts, ranked } from "./size";
 
+/** Follows the same precedence as the display, for every place a picture is shown. */
 export async function reachOf(
 	rule: SizeRule,
+	rules: SizeRule[],
 	library: Pick<Library, "picturesIn" | "picturesUnder">,
-	vault: Pick<Vault, "getMarkdownFiles">,
+	{ vault, metadataCache }: { vault: Pick<App["vault"], "getMarkdownFiles">; metadataCache: Cache },
 ) {
-	if (rule.reach === "stored") return library.picturesUnder(rule.folder, rule.recursive);
-	const pictures = new Set<TFile>();
+	const active = { ...rule, enabled: true };
+	const order = ranked(rules.includes(rule) ? rules.map((other) => (other === rule ? active : other)) : [active]);
+	const changed = new Set<TFile>();
+	const reached = new Set<TFile>();
+	const judge = (file: TFile, note: TFile | null, own: PictureSize) => {
+		reached.add(file);
+		const { dimensions, alignment } = matching(order, file.path, note?.path);
+		if ((dimensions === active && !hasDimensions(own)) || (alignment === active && !own.align)) changed.add(file);
+	};
+	const stored = rule.reach === "stored" ? new Set(library.picturesUnder(rule.folder, rule.recursive)) : null;
 	for (const note of vault.getMarkdownFiles()) {
-		if (!inFolder(note.path, rule.folder, rule.recursive)) continue;
-		for (const file of await library.picturesIn(note)) pictures.add(file);
+		if (!stored && !inFolder(note.path, rule.folder, rule.recursive)) continue;
+		const scope = stored ?? new Set(await library.picturesIn(note));
+		const { embeds = [], frontmatter } = metadataCache.getFileCache(note) ?? {};
+		const front = noteSize(frontmatter?.["image-size"]);
+		const seen = new Set<TFile>();
+		for (const { link, displayText } of embeds) {
+			const file = metadataCache.getFirstLinkpathDest(getLinkpath(link), note.path);
+			if (!file || !scope.has(file)) continue;
+			seen.add(file);
+			const { size } = parseParts((displayText ?? "").split(/\\?\|/));
+			judge(file, note, { ...front, ...size });
+		}
+		// Pictures in code blocks and properties carry no size that Obsidian knows about.
+		if (!stored) for (const file of scope) if (!seen.has(file)) judge(file, note, front);
 	}
-	return [...pictures];
+	// A stored picture that no note embeds would still be sized wherever it turns up.
+	if (stored) for (const file of stored) if (!reached.has(file)) judge(file, null, {});
+	return { changed: [...changed], kept: [...reached].filter((file) => !changed.has(file)) };
+}
+
+interface Cache {
+	getFileCache(file: TFile): ReturnType<App["metadataCache"]["getFileCache"]>;
+	getFirstLinkpathDest(path: string, source: string): TFile | null;
 }

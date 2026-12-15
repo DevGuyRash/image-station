@@ -77,3 +77,21 @@ export function serialize(size: PictureSize | null) {
 	else if (h) parts.push((h.unit === "vh" ? "" : "h=") + css(h));
 	return parts;
 }
+
+/** The first rule in order that sets a size, and the first that sets a place. */
+export function matching(order: SizeRule[], picture: string | undefined, note: string | undefined) {
+	const matches = order.filter((rule) => {
+		const path = rule.reach === "shown" ? note : picture;
+		return !!path && inFolder(path, rule.folder, rule.recursive);
+	});
+	return {
+		dimensions: matches.find((rule) => hasDimensions(rule.size)),
+		alignment: matches.find((rule) => rule.size.align),
+	};
+}
+
+/** A note's `image-size` property. */
+export function noteSize(property: unknown): PictureSize {
+	const text = typeof property === "number" || typeof property === "string" ? String(property) : "";
+	return parseParts(text.split(/[\s|]+/)).size;
+}

@@ -182,15 +182,13 @@ export class SizesTab extends Component {
 	/** Says, and shows, exactly which pictures a rule touches. */
 	private async showReach(rule: SizeRule, footer: HTMLElement, sketch: WindowSketch): Promise<void> {
 		const { app, engine, display } = this.plugin;
-		const files = await display.reachOf(rule);
+		const { changed: files, kept } = await display.reachOf(rule);
 		const details = footer.querySelector<HTMLDetailsElement>(".ims-reach");
 		if (!details?.isConnected) return;
 		sketch.use(files.find((file) => isDrawable(file.extension)) ?? null);
 		const wasOpen = details.open;
 		details.empty();
-		details.createEl("summary", {
-			text: files.length ? `Changes ${countPictures(files.length)}` : "No pictures here yet",
-		});
+		details.createEl("summary", { text: reachText(rule, files.length, kept.length) });
 		const strip = details.createDiv({ cls: "ims-reach-strip" });
 		const fill = () => {
 			if (!details.open || strip.hasChildNodes()) return;
@@ -215,6 +213,15 @@ export class SizesTab extends Component {
 		select.value = value;
 		select.addEventListener("change", () => choose(select.value));
 	}
+}
+
+function reachText(rule: SizeRule, changed: number, kept: number): string {
+	if (!changed && !kept) return "No pictures here yet";
+	const { width, height, align } = rule.size;
+	if (!width && !height && !align) return `Set a height or width to change ${countPictures(changed + kept)}`;
+	const others = `${kept} ${changed ? "more " : ""}${kept === 1 ? "has" : "have"} a closer size`;
+	const count = changed ? countPictures(changed) : "no pictures";
+	return `${rule.enabled ? "Changes" : "Off. Would change"} ${count}${kept ? `, ${others}` : ""}`;
 }
 
 /** Slider, number and unit for one side. An empty number means no limit on that side. */
