@@ -59,7 +59,7 @@ export async function openEditor(plugin: ImageStation, file: TFile): Promise<voi
 		const drawable = !["heic", "tiff"].includes(info.kind);
 		const blob = drawable
 			? new Blob([bytes], { type: info.kind === "svg" ? "image/svg+xml" : "" })
-			: await plugin.engine.preview(bytes, file.name, 16_384);
+			: await plugin.engine.preview(bytes.slice(0), file.name, 16_384);
 		const url = URL.createObjectURL(blob);
 		const image = createEl("img");
 		image.src = url;
@@ -68,7 +68,7 @@ export async function openEditor(plugin: ImageStation, file: TFile): Promise<voi
 		} finally {
 			URL.revokeObjectURL(url);
 		}
-		new EditorModal(plugin, file, image, info.kind === "svg").open();
+		new EditorModal(plugin, file, image, info.kind === "svg", bytes).open();
 	} catch (error) {
 		new Notice(errorText(error), 10_000);
 	}
@@ -101,6 +101,7 @@ class EditorModal extends Modal {
 		private readonly file: TFile,
 		private readonly source: HTMLImageElement,
 		private readonly vector: boolean,
+		private readonly opened: ArrayBuffer,
 	) {
 		super(plugin.app);
 		this.width = source.naturalWidth || 1200;
@@ -569,6 +570,19 @@ class EditorModal extends Modal {
 		save.addEventListener("click", () => void this.save(false));
 	}
 
+	/** Someone who covers a name or a face expects it to be gone, and undo would keep it. */
+	private async offerToForget(file: TFile): Promise<void> {
+		const sure = await confirm(this.app, {
+			title: "Delete the uncovered picture too?",
+			detail: "Image Station still has it in this vault, so that you can undo. Once deleted, the cover cannot be taken off.",
+			action: "Delete it",
+			destructive: true,
+		});
+		if (!sure) return;
+		await this.plugin.history.forget(file.path);
+		new Notice("The uncovered picture was deleted.");
+	}
+
 	private async save(asCopy: boolean): Promise<void> {
 		const { plugin, file } = this;
 		for (const button of Array.from(this.buttons.querySelectorAll("button"))) button.disabled = true;
@@ -587,12 +601,17 @@ class EditorModal extends Modal {
 			if (!pixels) throw new Error("This picture is too large to edit on this device.");
 			const bytes = await plugin.engine.encode(pixels, format, 92);
 			const extension = SAVABLE[file.extension.toLowerCase()] && !this.vector ? file.extension : format;
-			const result = await plugin.actions.saveEdit(file, bytes.buffer, extension, asCopy);
+			const result = await plugin.actions.saveEdit(file, bytes.buffer, extension, asCopy, this.opened);
 			this.saved = true;
 			this.close();
+			const { keep } = plugin.settings.originals;
+			const undoable = !asCopy && keep !== "never";
 			new Notice(
-				asCopy ? `Saved a copy as ${result.name}.` : `Saved ${result.name}. You can undo this from History.`,
+				asCopy
+					? `Saved a copy as ${result.name}.`
+					: `Saved ${result.name}.${undoable ? " You can undo this from History." : ""}`,
 			);
+			if (undoable && this.state.marks.some(({ tool }) => tool === "cover")) await this.offerToForget(result);
 		} catch (error) {
 			new Notice(errorText(error), 10_000);
 			this.renderButtons();

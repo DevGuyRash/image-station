@@ -245,8 +245,12 @@ describe("the station", () => {
 		expect(await digest("shot.png")).toBe(before);
 	});
 
-	it("covers up part of a picture for good", async () => {
-		await createPicture("secret.png", 800, 600);
+	it("covers up part of a picture for good, earlier versions included", async () => {
+		await createPicture("photo.png", 800, 600);
+		await withPlugin(async (plugin) => {
+			const file = plugin.app.vault.getFileByPath("photo.png")!;
+			await plugin.actions.rename([{ file, newPath: "secret.png" }]);
+		});
 		await openEditor("secret.png");
 		await $('.ims-editor-tools [aria-label="Cover up"]').click();
 		await $('.ims-swatch[aria-label="Black"]').click();
@@ -259,7 +263,16 @@ describe("the station", () => {
 			.up()
 			.perform();
 		await press("Save", ".ims-editor");
-		await $(".ims-editor").waitForExist({ reverse: true, timeout: 30_000 });
+		await press("Delete it", ".modal");
+		await browser.waitUntil(
+			() =>
+				withPlugin(async (plugin) => {
+					const runs = await plugin.history.runs();
+					const versions = runs.flatMap(({ items }) => items).filter((i) => i.currentPath === "secret.png");
+					return versions.length === 2 && versions.every(({ hasOriginal }) => !hasOriginal);
+				}),
+			{ timeoutMsg: "the uncovered picture is still stored" },
+		);
 		const middle = await browser.executeObsidian(async ({ app }) => {
 			const bitmap = await createImageBitmap(new Blob([await app.vault.adapter.readBinary("secret.png")]));
 			const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;

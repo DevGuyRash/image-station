@@ -154,6 +154,26 @@ export class Ledger implements History {
 	clearOriginals() {
 		return this.exclusive(() => this.expire({ keep: "never" }));
 	}
+	forget(path: string) {
+		return this.exclusive(async () => {
+			// Walk back through renames, conversions and undone runs, since each may hold the same picture.
+			for (const run of this.records)
+				for (const item of run.items)
+					if (item.currentPath === path) {
+						await this.drop(run, item);
+						if (run.action === "merge") continue;
+						path = item.originalPath;
+						break;
+					}
+			this.notify();
+		});
+	}
+	private async drop(run: RecordRun, item: Entry) {
+		if (!item.hasOriginal) return false;
+		await this.disk.remove(original(run.id, item.id));
+		item.hasOriginal = false;
+		return true;
+	}
 	prune() {
 		return this.exclusive(() => this.expire(this.settings().originals));
 	}
@@ -166,12 +186,7 @@ export class Ledger implements History {
 					(policy.keep === "days" && Date.now() - run.startedAt < policy.days * 86400000))
 			)
 				continue;
-			for (const item of run.items)
-				if (item.hasOriginal) {
-					await this.disk.remove(original(run.id, item.id));
-					item.hasOriginal = false;
-					changed = true;
-				}
+			for (const item of run.items) if (await this.drop(run, item)) changed = true;
 		}
 		if (changed) this.notify();
 	}
@@ -278,6 +293,7 @@ export class Ledger implements History {
 			action,
 			items: [],
 			notesUpdated: 0,
+			keptUntil: null,
 			undoOf,
 			undone: undoOf ? changes.map((c) => c.undo!.id) : undefined,
 		};

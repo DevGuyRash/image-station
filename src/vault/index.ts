@@ -347,7 +347,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 						}),
 				);
 			}),
-		saveEdit: (file, bytes, extension, asCopy) =>
+		saveEdit: (file, bytes, extension, asCopy, _opened) =>
 			history.exclusive(async () => {
 				valid(file);
 				const target = replaceExtension(file.path, extension);

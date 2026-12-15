@@ -175,6 +175,7 @@ export interface Job {
 	readonly done: Promise<JobProgress>;
 }
 
+/** Applies to changes made from now on. What is already stored keeps the time it was promised. */
 export type OriginalsPolicy = { keep: "days"; days: number } | { keep: "forever" } | { keep: "never" };
 
 export type RunAction = "optimize" | "edit" | "rename" | "add" | "merge" | "delete" | "download";
@@ -182,7 +183,7 @@ export type RunAction = "optimize" | "edit" | "rename" | "add" | "merge" | "dele
 export interface RunItem {
 	id: string;
 	originalPath: string;
-	/** Where the picture is now; null when the run removed it. */
+	/** Where the picture is now, also after someone moves it in Obsidian; null when the run removed it. */
 	currentPath: string | null;
 	sizeBefore: number;
 	sizeAfter: number;
@@ -199,6 +200,8 @@ export interface Run {
 	startedAt: number;
 	items: RunItem[];
 	notesUpdated: number;
+	/** When its originals are deleted, in epoch milliseconds; null keeps them until they are cleared. */
+	keptUntil: number | null;
 }
 
 export interface RestoreResult {
@@ -216,9 +219,11 @@ export interface History {
 	readOriginal(runId: string, itemId: string): Promise<ArrayBuffer | null>;
 	/** Bytes used by stored originals. */
 	storedBytes(): Promise<number>;
+	/** Deletes every stored earlier version of the picture that is now at `path`. */
+	forget(path: string): Promise<void>;
 	/** Deletes every stored original. The list of runs stays. */
 	clearOriginals(): Promise<void>;
-	/** Deletes originals older than the policy allows. */
+	/** Deletes originals whose time is up. */
 	prune(): Promise<void>;
 	onChange(listener: () => void): () => void;
 }
@@ -238,8 +243,11 @@ export interface PictureActions {
 	optimize(files: TFile[], recipe: Recipe): Job;
 	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. Items keep the order given. */
 	add(pictures: IncomingPicture[], recipe: Recipe | null, where: { folder: string | null; sourcePath: string }): Job;
-	/** Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. */
-	saveEdit(file: TFile, bytes: ArrayBuffer, extension: string, asCopy: boolean): Promise<TFile>;
+	/**
+	 * Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. Without
+	 * `asCopy` it refuses when the picture no longer holds `opened`, the bytes the edit started from.
+	 */
+	saveEdit(file: TFile, bytes: ArrayBuffer, extension: string, asCopy: boolean, opened: ArrayBuffer): Promise<TFile>;
 	/** Expands a naming pattern; see docs/naming.md for the tokens. Resolves clashes inside the plan. */
 	planRename(files: TFile[], pattern: string): Promise<RenamePlanItem[]>;
 	rename(plan: RenamePlanItem[]): Promise<Run>;
