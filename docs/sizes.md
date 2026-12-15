@@ -18,4 +18,4 @@ Set the text property `image-size` on a note to a value like `60vh center`. Sepa
 
 A stored rule follows the actual picture even if the link only names the file. A shown rule follows the note containing the link, including when you embed that note elsewhere. Deeper folders win. At equal depth, stored wins, then the last matching rule wins. Turn on recursion to include subfolders. Web pictures can follow shown rules.
 
-Choose **Limit** to shrink large pictures while leaving small ones at their own size. **Exact** can enlarge small pictures too. Sizes in links and note properties can enlarge pictures. The available space still limits the result.
+Choose **at most** to shrink large pictures while leaving small ones at their own size. **always** can enlarge small pictures too. Sizes in links and note properties can enlarge pictures. The available space still limits the result.
