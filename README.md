@@ -6,12 +6,20 @@ One place in Obsidian for everything you do with pictures: make them smaller, ch
 
 ## Make pictures smaller
 
-Open the station from the ribbon, then drop in pictures or folders, or choose a folder, a note or the whole vault. Drag the line across the picture to compare before and after. Nothing changes until you press **Optimize**.
+Open the station from the ribbon, then drop in pictures or folders, or choose a folder, a note or the whole vault. Every picture on the list shows what it would weigh: green is what you save, red is what it would gain. Drag the line across the picture to compare before and after. Nothing changes until you press **Optimize**.
 
-- **Smart** is the default. It tries several ways on each picture and keeps the smallest one that still looks the same. [How it decides](docs/compression.md)
-- **Keep the file type** shrinks a PNG as a PNG and a JPEG as a JPEG.
-- **Keep every pixel** saves less and loses nothing.
-- **Convert** turns pictures into WebP, AVIF, JPEG or PNG at the quality you pick. SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.io can still open are left alone.
+Two choices decide what happens, and they work together.
+
+- **File type.** **Best for each** tries several types on every picture and keeps the smallest that still looks the same. **Keep as is** shrinks a PNG as a PNG and a JPEG as a JPEG. Or turn everything into **WebP**, **AVIF**, **JPEG** or **PNG**.
+- **Detail to keep.** From **Every pixel**, which saves less and loses nothing, through **Highest** and **Balanced** to **Smallest**. With one of the named types you can set a quality number instead. [How it decides](docs/compression.md)
+
+If one picture needs something else, select it and choose **Only this one**. It keeps its own settings while you change the rest, until you let it follow the shared ones again.
+
+![One picture with its own settings, marked in the list](docs/images/own.webp)
+
+SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.io can still open are left alone.
+
+Rest the pointer on any button to see what it does.
 
 It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
 
@@ -65,7 +73,7 @@ Everything runs on your device. There is no account, tracking or advertising. Ou
 
 - Very large pictures are left alone: over 64 MB or 24 megapixels on a computer, and 24 MB or 8 megapixels on a phone.
 - Animated GIFs become animated WebP. Other animations are kept as they are.
-- A photo file can hold more than you see, such as a motion clip or a second angle. Only the picture you see survives being made smaller. **Keep every pixel** leaves such files whole.
+- A photo file can hold more than you see, such as a motion clip or a second angle. Only the picture you see survives being made smaller. **Every pixel** leaves such files whole.
 - Links inside encrypted notes cannot be seen or updated.
 - Tested on Linux with Obsidian 1.13.4 and 1.15.1, and with Obsidian's phone layout emulated. It has not been tested on a real phone.
 

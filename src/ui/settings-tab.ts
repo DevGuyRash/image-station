@@ -1,16 +1,17 @@
 import { PluginSettingTab, type SettingDefinitionItem } from "obsidian";
 import type { OriginalsPolicy } from "../contracts";
 import type ImageStation from "../main";
+import { mark, redraw, renderPicker, renderToggle, type Choice } from "./controls";
 import { chooseFolder } from "./dialogs";
-import { renderRecipe } from "./recipe-panel";
+import { redraws, renderRecipe } from "./recipe-panel";
 
-const KEEP: Record<string, string> = {
-	"7": "For 7 days",
-	"30": "For 30 days",
-	"90": "For 90 days",
-	forever: "Until I delete them",
-	never: "Never",
-};
+const KEEP: Choice<string>[] = [
+	{ value: "7", name: "For 7 days", detail: "Changes can be put back for a week." },
+	{ value: "30", name: "For 30 days", detail: "Changes can be put back for a month." },
+	{ value: "90", name: "For 90 days", detail: "Changes can be put back for three months." },
+	{ value: "forever", name: "Until I delete them", detail: "Takes the most space. You can clear them in History." },
+	{ value: "never", name: "Never", detail: "Takes no space, and changes cannot be put back." },
+];
 
 export class StationSettingTab extends PluginSettingTab {
 	override icon = "images";
@@ -28,6 +29,7 @@ export class StationSettingTab extends PluginSettingTab {
 				name: "Open the station",
 				desc: "Optimize, browse, size and undo, all in one place.",
 				render: (setting) => {
+					mark(setting, "images", "blue");
 					setting.addButton((button) =>
 						button
 							.setButtonText("Open")
@@ -40,65 +42,121 @@ export class StationSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: "Optimize pictures as I add them",
-				desc: "Pictures you paste or drop into a note are made smaller before they are saved.",
-				aliases: ["paste", "drop", "automatic", "compress"],
-				render: (setting) => {
-					setting.addToggle((toggle) =>
-						toggle.setValue(settings.optimizeOnAdd).onChange((value) => {
-							settings.optimizeOnAdd = value;
-							save();
-							this.update();
-						}),
-					);
-				},
+				type: "group",
+				heading: "Pictures you add",
+				items: [
+					{
+						name: "Optimize pictures as I add them",
+						desc: "Pictures you paste or drop into a note are made smaller before they are saved.",
+						aliases: ["paste", "drop", "automatic", "compress"],
+						render: (setting) => {
+							mark(setting, "image-plus", "green");
+							renderToggle(
+								setting,
+								settings.optimizeOnAdd,
+								"On shrinks each picture you paste or drop into a note. Off leaves them to Obsidian.",
+								(value) => {
+									settings.optimizeOnAdd = value;
+									save();
+									this.update();
+								},
+							);
+						},
+					},
+					{
+						name: "Name for added pictures",
+						desc: "Empty keeps the usual name. You can mix in {note}, {date}, {time}, {n} and {name}.",
+						visible: () => settings.optimizeOnAdd,
+						render: (setting) => {
+							mark(setting, "text-cursor-input", "purple");
+							setting.addText((text) =>
+								text
+									.setPlaceholder("{note} {n}")
+									.setValue(settings.addNamePattern)
+									.onChange((value) => {
+										settings.addNamePattern = value.trim();
+										save();
+									}),
+							);
+						},
+					},
+				],
 			},
 			{
-				name: "Name for added pictures",
-				desc: "Empty keeps the usual name. You can mix in {note}, {date}, {time}, {n} and {name}.",
-				visible: () => settings.optimizeOnAdd,
-				render: (setting) => {
-					setting.addText((text) =>
-						text
-							.setPlaceholder("{note} {n}")
-							.setValue(settings.addNamePattern)
-							.onChange((value) => {
-								settings.addNamePattern = value.trim();
-								save();
-							}),
-					);
-				},
+				type: "group",
+				heading: "How pictures are optimized",
+				items: [
+					{
+						name: "Where the station starts",
+						desc: "Also used by the right-click menu and for pictures you add.",
+						aliases: ["smart", "quality", "convert", "webp", "avif", "jpeg", "png", "metadata", "resize"],
+						render: (setting) => {
+							setting.settingEl.addClass("ims-settings-method");
+							mark(setting, "shrink", "green");
+							const box = setting.settingEl.createDiv({ cls: "ims-settings-recipe" });
+							const draw = () =>
+								redraw(box, () =>
+									renderRecipe(box, settings.recipe, (change) => {
+										plugin.station.setRecipe({ ...settings.recipe, ...change });
+										settings.recipe = { ...plugin.station.recipe };
+										save();
+										if (redraws(change)) draw();
+									}),
+								);
+							draw();
+						},
+					},
+				],
 			},
 			{
-				name: "Keep originals",
-				desc: "Changes you make from now on can be put back for this long. Earlier ones keep the time they were given. Originals live in a hidden folder in your vault.",
-				aliases: ["backup", "undo", "restore"],
-				render: (setting) => {
-					setting.addDropdown((dropdown) =>
-						dropdown
-							.addOptions(KEEP)
-							.setValue(policyKey(settings.originals))
-							.onChange((value) => {
+				type: "group",
+				heading: "Undo",
+				items: [
+					{
+						name: "Keep originals",
+						desc: "Changes you make from now on can be put back for this long. Earlier ones keep the time they were given. Originals live in a hidden folder in your vault.",
+						aliases: ["backup", "undo", "restore"],
+						render: (setting) => {
+							mark(setting, "undo-2", "orange");
+							const policy = policyKey(settings.originals);
+							const own = {
+								value: policy,
+								name: `For ${policy} days`,
+								detail: "A time of your own.",
+							};
+							const options = KEEP.some(({ value }) => value === policy) ? KEEP : [own, ...KEEP];
+							renderPicker(setting.controlEl, "Keep originals", options, policy, (value) => {
 								settings.originals =
 									value === "forever" || value === "never"
 										? { keep: value }
 										: { keep: "days", days: Number(value) };
 								save();
-							}),
-					);
-				},
+							});
+						},
+					},
+				],
 			},
 			{
-				name: "Show captions",
-				desc: "Shows the text in a picture's link under the picture. Leave this off if another plugin does it.",
-				render: (setting) => {
-					setting.addToggle((toggle) =>
-						toggle.setValue(settings.captions).onChange((value) => {
-							settings.captions = value;
-							save();
-						}),
-					);
-				},
+				type: "group",
+				heading: "In your notes",
+				items: [
+					{
+						name: "Show captions",
+						desc: "Shows the text in a picture's link under the picture. Leave this off if another plugin does it.",
+						render: (setting) => {
+							mark(setting, "captions", "cyan");
+							renderToggle(
+								setting,
+								settings.captions,
+								"On shows ![[photo.png|At dusk]] with “At dusk” under it. Off shows only the picture.",
+								(value) => {
+									settings.captions = value;
+									save();
+								},
+							);
+						},
+					},
+				],
 			},
 			{
 				type: "list",
@@ -120,32 +178,6 @@ export class StationSettingTab extends PluginSettingTab {
 					save();
 					this.update();
 				},
-			},
-			{
-				type: "group",
-				heading: "How pictures are optimized",
-				items: [
-					{
-						name: "Method",
-						desc: "Used for quick actions and as the starting point in the station.",
-						aliases: ["smart", "quality", "webp", "avif", "jpeg", "png", "metadata", "resize"],
-						render: (setting) => {
-							setting.settingEl.addClass("ims-settings-method");
-							const box = setting.settingEl.createDiv({ cls: "ims-settings-recipe" });
-							const draw = () => {
-								box.empty();
-								renderRecipe(box, settings.recipe, (change) => {
-									const redraw = "method" in change || "format" in change || "fidelity" in change;
-									settings.recipe = { ...settings.recipe, ...change };
-									plugin.station.setRecipe(settings.recipe);
-									save();
-									if (redraw) draw();
-								});
-							};
-							draw();
-						},
-					},
-				],
 			},
 		];
 	}

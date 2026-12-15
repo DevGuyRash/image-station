@@ -1,17 +1,27 @@
 import { Events, type TFile } from "obsidian";
 import type { IncomingPicture, Job, JobItem, Recipe } from "../contracts";
 import type ImageStation from "../main";
+import { tidy } from "../recipe";
+import { Forecast } from "./forecast";
 
 export interface Arrival extends IncomingPicture {
 	id: string;
 	url: string;
 }
 
+/** A picture on the list: one in the vault, or one that still has to be saved there. */
+export type Listed = TFile | Arrival;
+
+export const keyOf = (picture: Listed) => ("id" in picture ? picture.id : picture.path);
+
 /** What the station is working on. It outlives the tab, so closing the station never interrupts a run. */
 export class StationStore extends Events {
 	files: TFile[] = [];
 	arrivals: Arrival[] = [];
+	/** The choices for every picture that has none of its own. */
 	recipe: Recipe;
+	private readonly own = new Map<Listed, Recipe>();
+	readonly forecast: Forecast;
 	/** What happened to everything on the list. An arrival's item carries its id as the path. */
 	items: JobItem[] | null = null;
 	/** The runs to put back, oldest first. */
@@ -25,6 +35,15 @@ export class StationStore extends Events {
 	constructor(private readonly plugin: ImageStation) {
 		super();
 		this.recipe = { ...plugin.settings.recipe };
+		this.forecast = new Forecast(
+			() => plugin.actions,
+			plugin.engine.concurrency,
+			() => this.trigger("forecast"),
+		);
+	}
+
+	get pictures(): Listed[] {
+		return [...this.arrivals, ...this.files];
 	}
 
 	get finished(): boolean {
@@ -52,6 +71,7 @@ export class StationStore extends Events {
 	}
 
 	remove(key: string): void {
+		for (const picture of this.own.keys()) if (keyOf(picture) === key) this.own.delete(picture);
 		this.files = this.files.filter((file) => file.path !== key);
 		this.arrivals = this.arrivals.filter((arrival) => {
 			if (arrival.id !== key) return true;
@@ -66,14 +86,35 @@ export class StationStore extends Events {
 		for (const arrival of this.arrivals) URL.revokeObjectURL(arrival.url);
 		this.files = [];
 		this.arrivals = [];
+		this.own.clear();
 		this.items = null;
 		this.runIds = [];
 		this.notesUpdated = 0;
 		this.trigger("queue");
 	}
 
-	setRecipe(change: Partial<Recipe>): void {
-		this.recipe = { ...this.recipe, ...change };
+	recipeFor(picture: Listed): Recipe {
+		return this.own.get(picture) ?? this.recipe;
+	}
+
+	hasOwn(picture: Listed): boolean {
+		return this.own.has(picture);
+	}
+
+	get ownCount(): number {
+		return this.own.size;
+	}
+
+	/** Changes the shared choices, or gives one picture its own, which shared changes no longer reach. */
+	setRecipe(change: Partial<Recipe>, picture?: Listed): void {
+		if (picture) this.own.set(picture, tidy({ ...this.recipeFor(picture), ...change }));
+		else this.recipe = tidy({ ...this.recipe, ...change });
+		this.trigger("recipe");
+	}
+
+	/** Lets a picture follow the shared choices again. */
+	share(picture: Listed): void {
+		this.own.delete(picture);
 		this.trigger("recipe");
 	}
 
@@ -81,7 +122,10 @@ export class StationStore extends Events {
 	async start(): Promise<void> {
 		if (this.busy || this.count === 0) return;
 		const { files, arrivals, plugin } = this;
-		const recipe = { ...this.recipe };
+		// Looked up now, so nothing changed while the first half runs can reach the second.
+		const recipes = new Map(this.pictures.map((picture) => [picture, this.recipeFor(picture)]));
+		const recipeFor = (picture: IncomingPicture | TFile) => recipes.get(picture as Listed) ?? this.recipe;
+		this.forecast.want([]);
 		this.busy = true;
 		this.stopped = false;
 		const settled: JobItem[] = [];
@@ -104,12 +148,12 @@ export class StationStore extends Events {
 		if (arrivals.length) {
 			const sourcePath = plugin.lastNote()?.path ?? "";
 			await follow(
-				plugin.actions.add(arrivals, recipe, { folder: null, sourcePath }),
+				plugin.actions.add(arrivals, recipeFor, { folder: null, sourcePath }),
 				(item, index) => ({ ...item, path: arrivals[index]?.id ?? item.path }),
 				rest,
 			);
 		}
-		if (files.length) await follow(plugin.actions.optimize(files, recipe), (item) => item, []);
+		if (files.length) await follow(plugin.actions.optimize(files, recipeFor), (item) => item, []);
 		this.job = null;
 		this.busy = false;
 		this.trigger("progress");
@@ -122,6 +166,7 @@ export class StationStore extends Events {
 
 	dispose(): void {
 		this.stop();
+		this.forecast.want([]);
 		for (const arrival of this.arrivals) URL.revokeObjectURL(arrival.url);
 	}
 }

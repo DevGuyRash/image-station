@@ -2,18 +2,19 @@ import { Component, setIcon } from "obsidian";
 import type { Run, RunAction, RunItem } from "../contracts";
 import type ImageStation from "../main";
 import { CompareModal } from "./compare-modal";
+import { actionButton, changeOf, icon, renderChange, tip, type Tone } from "./controls";
 import { confirm } from "./dialogs";
-import { countNotes, countPictures, describeChange, describeDate, describeDay, formatBytes } from "./format";
+import { countNotes, countPictures, describeDate, describeDay, formatBytes } from "./format";
 import { createThumb } from "./thumb";
 
-const TITLES: Record<RunAction, string> = {
-	optimize: "Optimized",
-	edit: "Edited",
-	rename: "Renamed",
-	add: "Added",
-	merge: "Merged duplicates of",
-	delete: "Deleted",
-	download: "Saved from the web",
+const ACTIONS: Record<RunAction, { title: string; icon: string; tone: Tone }> = {
+	optimize: { title: "Optimized", icon: "shrink", tone: "green" },
+	edit: { title: "Edited", icon: "pencil", tone: "blue" },
+	rename: { title: "Renamed", icon: "text-cursor-input", tone: "purple" },
+	add: { title: "Added", icon: "image-plus", tone: "cyan" },
+	merge: { title: "Merged duplicates of", icon: "combine", tone: "orange" },
+	delete: { title: "Deleted", icon: "trash-2", tone: "red" },
+	download: { title: "Saved from the web", icon: "download", tone: "pink" },
 };
 
 /** Every change the station made, newest first, each with a way back. */
@@ -56,8 +57,14 @@ export class HistoryTab extends Component {
 				: "No originals are stored.",
 		});
 		if (stored) {
-			head.createEl("button", { text: "Delete the originals" }).addEventListener(
-				"click",
+			actionButton(
+				head,
+				{
+					icon: "trash-2",
+					text: "Delete the originals",
+					detail: "Frees the space. Asks first, because past changes can no longer be put back.",
+					cls: "is-danger",
+				},
 				() => void this.clear(stored, runs),
 			);
 		}
@@ -91,30 +98,35 @@ export class HistoryTab extends Component {
 		const details = this.root.createEl("details", { cls: "ims-runs" });
 		details.open = this.open.has(run.id);
 		const summary = details.createEl("summary", { cls: "ims-run-head" });
+		const { title, icon: symbol, tone } = ACTIONS[run.action];
+		icon(summary, symbol, tone);
 		const text = summary.createDiv({ cls: "ims-run-text" });
 		const single = run.items.length === 1 ? run.items[0] : undefined;
 		text.createDiv({
 			cls: "ims-run-title",
-			text: `${TITLES[run.action]} ${single ? fileName(single.originalPath) : countPictures(run.items.length)}`,
+			text: `${title} ${single ? fileName(single.originalPath) : countPictures(run.items.length)}`,
 		});
 		const before = sum(run.items, "sizeBefore");
 		const after = sum(run.items, "sizeAfter");
 		const facts = [describeDay(run.startedAt)];
-		if (before && after && before !== after) facts.push(`${formatBytes(before)} to ${formatBytes(after)}`);
+		const resized = before > 0 && after > 0 && before !== after;
+		if (resized) facts.push(`${formatBytes(before)} to ${formatBytes(after)}`);
 		if (run.notesUpdated) facts.push(`links updated in ${countNotes(run.notesUpdated)}`);
 		const restorable = run.items.filter(canRestore);
 		if (restorable.length && run.keptUntil) facts.push(`kept until ${describeDate(run.keptUntil)}`);
 		text.createDiv({ cls: "ims-run-facts", text: facts.join(", ") });
+		if (resized && changeOf(before, after) !== "same") renderChange(summary, before, after);
 
 		if (restorable.length) {
-			const button = summary.createEl("button", {
-				text: restorable.length > 1 ? "Put them back" : "Put it back",
-			});
-			button.addEventListener("click", (event) => {
-				event.preventDefault();
-				button.disabled = true;
-				void this.plugin.putBack(run.id).finally(() => (button.disabled = false));
-			});
+			const button = this.putBackButton(
+				summary,
+				restorable.length > 1 ? "Put them back" : "Put it back",
+				(event) => {
+					event.preventDefault();
+					button.disabled = true;
+					void this.plugin.putBack(run.id).finally(() => (button.disabled = false));
+				},
+			);
 		} else if (run.items.every(({ restored }) => restored))
 			summary.createSpan({ cls: "ims-run-state", text: "Put back" });
 
@@ -128,6 +140,11 @@ export class HistoryTab extends Component {
 		fill();
 	}
 
+	private putBackButton(parent: HTMLElement, text: string, action: (event: MouseEvent) => void): HTMLButtonElement {
+		const detail = "Brings back what was there before, and the links in your notes.";
+		return actionButton(parent, { icon: "undo-2", text, detail }, action);
+	}
+
 	private renderItem(parent: HTMLElement, run: Run, item: RunItem): void {
 		const { app, engine } = this.plugin;
 		const row = parent.createDiv({ cls: "ims-run-item" });
@@ -136,15 +153,17 @@ export class HistoryTab extends Component {
 		else setIcon(row.createDiv({ cls: "ims-thumb is-missing" }), "image-off");
 		const text = row.createDiv({ cls: "ims-row-body" });
 		const moved = item.currentPath && item.currentPath !== item.originalPath;
-		text.createDiv({
+		const name = text.createDiv({
 			cls: "ims-row-name",
 			text: moved
 				? `${fileName(item.originalPath)} is now ${fileName(item.currentPath ?? "")}`
 				: fileName(item.originalPath),
-			attr: { title: item.originalPath },
 		});
-		const size = item.sizeBefore && item.sizeAfter ? describeChange(item.sizeBefore, item.sizeAfter) : "";
-		text.createDiv({ cls: "ims-row-note", text: [size, item.technique].filter(Boolean).join(", ") });
+		tip(name, item.originalPath, "");
+		const foot = text.createDiv({ cls: "ims-row-foot" });
+		if (item.sizeBefore && item.sizeAfter && item.sizeBefore !== item.sizeAfter)
+			renderChange(foot, item.sizeBefore, item.sizeAfter);
+		foot.createSpan({ cls: "ims-row-note", text: item.technique });
 		if (item.restored) {
 			row.createSpan({ cls: "ims-run-state", text: "Put back" });
 			return;
@@ -154,15 +173,14 @@ export class HistoryTab extends Component {
 			return;
 		}
 		if (file && item.sizeBefore && item.sizeAfter && item.sizeBefore !== item.sizeAfter) {
-			row.createEl("button", { text: "Compare" }).addEventListener("click", () =>
-				new CompareModal(this.plugin, run.id, item, file).open(),
+			actionButton(
+				row,
+				{ icon: "columns-2", text: "Compare", detail: "Shows the original and the new picture side by side." },
+				() => new CompareModal(this.plugin, run.id, item, file).open(),
 			);
 		}
 		if (run.items.length > 1) {
-			row.createEl("button", { text: "Put it back" }).addEventListener(
-				"click",
-				() => void this.plugin.putBack(run.id, [item.id]),
-			);
+			this.putBackButton(row, "Put it back", () => void this.plugin.putBack(run.id, [item.id]));
 		}
 	}
 }

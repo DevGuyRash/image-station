@@ -4,15 +4,16 @@ import { PRESETS } from "../display/size";
 import type ImageStation from "../main";
 import { folderLabel } from "./dialogs";
 import { errorText } from "./format";
-import { renderChoice } from "./recipe-panel";
-import { ALIGNMENTS, HEIGHT_UNITS, renderSizeControl, WIDTH_UNITS } from "./sizes-tab";
+import { actionButton, icon, renderChoice, tip, type Choice } from "./controls";
+import { HEIGHT_UNITS, renderPlace, renderSizeControl, WIDTH_UNITS } from "./sizes-tab";
 
 const NAMES = { small: "Small", medium: "Medium", large: "Large", full: "Full width" };
 const READY_MADE = (Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((value) => ({
 	value,
 	name: NAMES[value],
+	detail: `${PRESETS[value]}% of the note's width.`,
 	size: { width: { value: PRESETS[value], unit: "%" } } satisfies PictureSize,
-}));
+})) satisfies Choice<string>[];
 
 /** Sizes one picture right where it sits in the note. The picture follows along until it is saved or dropped. */
 export class SizePopover extends Component {
@@ -106,13 +107,13 @@ export class SizePopover extends Component {
 	private render(): void {
 		const { panel, size } = this;
 		panel.empty();
+		const preview = (size: PictureSize | null) => this.plugin.display.preview(this.link.element, size ?? this.size);
 		const head = panel.createDiv({ cls: "ims-popover-head" });
+		icon(head, "scaling", "cyan");
 		head.createSpan({ text: "Picture size" });
-		const close = head.createEl("button", {
-			cls: "clickable-icon",
-			attr: { "aria-label": "Close without saving" },
-		});
+		const close = head.createEl("button", { cls: "clickable-icon" });
 		setIcon(close, "x");
+		tip(close, "The picture goes back to the size it had.", "Close without saving");
 		close.addEventListener("click", () => this.close());
 
 		const same = (a: PictureSize, b: PictureSize) =>
@@ -130,6 +131,10 @@ export class SizePopover extends Component {
 				this.sizeTouched = true;
 				this.change({ ...preset?.size, align: size.align }, true);
 			},
+			(value) => {
+				const preset = READY_MADE.find((option) => option.value === value);
+				preview(preset ? { ...preset.size, align: size.align } : null);
+			},
 		);
 		renderSizeControl(panel, "Height", HEIGHT_UNITS, size.height, (height, redraw) => {
 			this.sizeTouched = true;
@@ -139,22 +144,33 @@ export class SizePopover extends Component {
 			this.sizeTouched = true;
 			this.change({ ...this.size, width }, redraw);
 		});
-		const place = panel.createDiv({ cls: "ims-size-control" });
-		place.createSpan({ cls: "ims-size-name", text: "Place" });
-		renderChoice(place, "Place", ALIGNMENTS, size.align ?? null, (align) => {
-			this.placeTouched = true;
-			this.change({ ...this.size, align: this.size.align === align ? undefined : align }, true);
-		});
+		renderPlace(
+			panel,
+			size.align,
+			(align) => {
+				this.placeTouched = true;
+				this.change({ ...this.size, align }, true);
+			},
+			(align) => preview(align && { ...this.size, align }),
+		);
 
 		if (!this.sizeTouched && !this.placeTouched) panel.createDiv({ cls: "ims-row-note", text: this.origin() });
 		const buttons = panel.createDiv({ cls: "ims-popover-buttons" });
 		if (this.onLink.size || this.onLink.place)
-			buttons
-				.createEl("button", { text: "Remove this size" })
-				.addEventListener("click", () => void this.save(null));
-		buttons
-			.createEl("button", { cls: "mod-cta", text: "Save" })
-			.addEventListener("click", () => void this.save(this.chosen()));
+			actionButton(
+				buttons,
+				{
+					icon: "eraser",
+					text: "Remove this size",
+					detail: "Takes it out of the link, so the picture follows its folder or note.",
+				},
+				() => void this.save(null),
+			);
+		actionButton(
+			buttons,
+			{ icon: "check", text: "Save", detail: "Writes the size into this picture's link.", cls: "mod-cta" },
+			() => void this.save(this.chosen()),
+		);
 	}
 
 	private origin(): string {

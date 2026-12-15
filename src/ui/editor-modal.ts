@@ -1,6 +1,7 @@
 import { Modal, Notice, setIcon, Setting, SliderComponent, type TFile } from "obsidian";
 import type { OutputFormat } from "../contracts";
 import type ImageStation from "../main";
+import { actionButton, renderChoice, tip } from "./controls";
 import { confirm } from "./dialogs";
 import {
 	apply,
@@ -24,25 +25,30 @@ import { errorText } from "./format";
 
 type Tool = "crop" | "adjust" | "arrow" | "box" | "pen" | "text" | "cover" | "resize";
 
-const TOOLS: { tool: Tool; name: string; icon: string }[] = [
-	{ tool: "crop", name: "Crop", icon: "crop" },
-	{ tool: "adjust", name: "Light and color", icon: "sun" },
-	{ tool: "arrow", name: "Arrow", icon: "move-up-right" },
-	{ tool: "box", name: "Box", icon: "square" },
-	{ tool: "pen", name: "Pen", icon: "pencil" },
-	{ tool: "text", name: "Text", icon: "type" },
-	{ tool: "cover", name: "Cover up", icon: "eye-off" },
-	{ tool: "resize", name: "Picture size", icon: "scaling" },
+const TOOLS: { tool: Tool; name: string; icon: string; detail: string }[] = [
+	{ tool: "crop", name: "Crop", icon: "crop", detail: "Drag the frame around the part to keep." },
+	{ tool: "adjust", name: "Light and color", icon: "sun", detail: "Brightness, contrast and color." },
+	{ tool: "arrow", name: "Arrow", icon: "move-up-right", detail: "Drag from the start to the tip." },
+	{ tool: "box", name: "Box", icon: "square", detail: "Drag a frame around something." },
+	{ tool: "pen", name: "Pen", icon: "pencil", detail: "Draw by hand." },
+	{ tool: "text", name: "Text", icon: "type", detail: "Click where the words should start." },
+	{
+		tool: "cover",
+		name: "Cover up",
+		icon: "eye-off",
+		detail: "Hides something private. Nothing is left underneath.",
+	},
+	{ tool: "resize", name: "Picture size", icon: "scaling", detail: "Makes the whole picture bigger or smaller." },
 ];
 const COLORS = ["#e5484d", "#ffb224", "#30a46c", "#0091ff", "#111111", "#ffffff"];
 const COLOR_NAMES = ["Red", "Yellow", "Green", "Blue", "Black", "White"];
-const SHAPES: { name: string; ratio: number | null }[] = [
-	{ name: "Any shape", ratio: null },
-	{ name: "Square", ratio: 1 },
-	{ name: "4:3", ratio: 4 / 3 },
-	{ name: "3:2", ratio: 3 / 2 },
-	{ name: "16:9", ratio: 16 / 9 },
-	{ name: "3:4", ratio: 3 / 4 },
+const SHAPES: { name: string; ratio: number | null; detail: string }[] = [
+	{ name: "Any shape", ratio: null, detail: "Each side of the frame moves on its own." },
+	{ name: "Square", ratio: 1, detail: "As tall as it is wide." },
+	{ name: "4:3", ratio: 4 / 3, detail: "The shape of most camera photos." },
+	{ name: "3:2", ratio: 3 / 2, detail: "The shape of a printed photo." },
+	{ name: "16:9", ratio: 16 / 9, detail: "The shape of a screen." },
+	{ name: "3:4", ratio: 3 / 4, detail: "A photo standing up." },
 ];
 const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 const SAVABLE: Record<string, OutputFormat> = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp", avif: "avif" };
@@ -398,8 +404,11 @@ class EditorModal extends Modal {
 		label: string,
 		action: () => void,
 		disabled = false,
+		detail = "",
 	): HTMLButtonElement {
-		const button = parent.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+		const button = parent.createEl("button", { cls: "clickable-icon" });
+		if (detail) tip(button, detail, label);
+		else tip(button, label, "");
 		setIcon(button, icon);
 		button.disabled = disabled;
 		button.addEventListener("click", action);
@@ -409,12 +418,13 @@ class EditorModal extends Modal {
 	private renderToolbar(): void {
 		const bar = this.toolbar;
 		bar.empty();
-		for (const { tool, name, icon } of TOOLS) {
-			const button = this.iconButton(bar, icon, name, () => {
+		for (const { tool, name, icon, detail } of TOOLS) {
+			const choose = () => {
 				this.tool = tool;
 				this.renderControls();
 				this.repaint();
-			});
+			};
+			const button = this.iconButton(bar, icon, name, choose, false, detail);
 			button.toggleClass("is-active", this.tool === tool);
 			button.setAttribute("aria-pressed", String(this.tool === tool));
 		}
@@ -436,14 +446,14 @@ class EditorModal extends Modal {
 		box.empty();
 		const { tool, state } = this;
 		if (tool === "crop") {
-			const row = box.createDiv({ cls: "ims-segments", attr: { role: "group", "aria-label": "Crop shape" } });
-			for (const { name, ratio } of SHAPES) {
-				const button = row.createEl("button", {
-					text: name,
-					attr: { "aria-pressed": String(this.ratio === ratio) },
-				});
-				button.toggleClass("is-chosen", this.ratio === ratio);
-				button.addEventListener("click", () => {
+			const chosen = SHAPES.find(({ ratio }) => ratio === this.ratio)?.name ?? null;
+			renderChoice(
+				box,
+				"Crop shape",
+				SHAPES.map(({ name, detail }) => ({ value: name, name, detail })),
+				chosen,
+				(name) => {
+					const ratio = SHAPES.find((shape) => shape.name === name)?.ratio ?? null;
 					this.ratio = ratio;
 					if (ratio === null) this.renderOptions();
 					else
@@ -452,13 +462,19 @@ class EditorModal extends Modal {
 							crop: shapedCrop(this.state, ratio, this.width, this.height),
 							outputWidth: null,
 						});
-				});
-			}
+				},
+			);
 			const { width, height } = viewSize(state, state.crop);
 			box.createSpan({ cls: "ims-row-note", text: `${width} × ${height} pixels` });
 			if (width * height < this.width * this.height) {
-				box.createEl("button", { text: "Show everything" }).addEventListener("click", () =>
-					this.commit({ ...this.state, crop: this.whole, outputWidth: null }),
+				actionButton(
+					box,
+					{
+						icon: "maximize",
+						text: "Show everything",
+						detail: "Puts the frame around the whole picture again.",
+					},
+					() => this.commit({ ...this.state, crop: this.whole, outputWidth: null }),
 				);
 			}
 		} else if (tool === "adjust") {
@@ -540,7 +556,9 @@ class EditorModal extends Modal {
 			["Three quarters", 0.75],
 			["Full", 1],
 		] as const) {
-			parent.createEl("button", { text: name }).addEventListener("click", () => set(full.width * part));
+			const button = parent.createEl("button", { text: name });
+			tip(button, `${Math.round(full.width * part)} pixels wide.`);
+			button.addEventListener("click", () => set(full.width * part));
 		}
 	}
 
@@ -558,16 +576,29 @@ class EditorModal extends Modal {
 				text: "This file type cannot be edited in place, so it becomes a WebP.",
 			});
 		const unchanged = !this.past.length;
-		const copy = this.buttons.createEl("button", { text: "Save a copy" });
+		const copy = actionButton(
+			this.buttons,
+			{
+				icon: "copy-plus",
+				text: "Save a copy",
+				detail: "Keeps the picture as it was and saves this next to it.",
+				cls: this.vector ? "mod-cta" : "",
+			},
+			() => void this.save(true),
+		);
 		copy.disabled = unchanged;
-		copy.addEventListener("click", () => void this.save(true));
-		if (this.vector) {
-			copy.addClass("mod-cta");
-			return;
-		}
-		const save = this.buttons.createEl("button", { cls: "mod-cta", text: "Save" });
+		if (this.vector) return;
+		const save = actionButton(
+			this.buttons,
+			{
+				icon: "check",
+				text: "Save",
+				detail: "Every note shows the edited picture. History can put the old one back.",
+				cls: "mod-cta",
+			},
+			() => void this.save(false),
+		);
 		save.disabled = unchanged;
-		save.addEventListener("click", () => void this.save(false));
 	}
 
 	/** Someone who covers a name or a face expects it to be gone, and undo would keep it. */

@@ -21,8 +21,7 @@ it("treats a use known only to Obsidian as a reason to keep the file", async () 
 			() => "",
 			(e: Error) => e.message,
 		);
-		const job = await actions.optimize([file, other], { ...settings.recipe, method: "convert", format: "webp" })
-			.done;
+		const job = await actions.optimize([file, other], { ...settings.recipe, type: "webp", detail: "number" }).done;
 		return {
 			statuses: job.items.map((i) => i.status),
 			uses,
@@ -73,8 +72,7 @@ it("updates 2,000 links to 500 pictures while a linked note is being typed in", 
 		const timer = window.setInterval(type, 250);
 		try {
 			const start = performance.now();
-			const progress = await actions.optimize(files, { ...settings.recipe, method: "convert", format: "webp" })
-				.done;
+			const progress = await actions.optimize(files, { ...settings.recipe, type: "webp", detail: "number" }).done;
 			window.clearInterval(timer);
 			const elapsed = Math.round(performance.now() - start);
 			await view.save();

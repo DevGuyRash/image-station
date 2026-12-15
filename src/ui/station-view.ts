@@ -1,5 +1,6 @@
-import { Component, ItemView, setIcon, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import type ImageStation from "../main";
+import { icon, tip } from "./controls";
 import { readDrop } from "./drops";
 import { HistoryTab } from "./history-tab";
 import { LibraryTab } from "./library-tab";
@@ -9,11 +10,21 @@ import { SizesTab } from "./sizes-tab";
 export const STATION_VIEW = "image-station";
 export type StationTab = "optimize" | "library" | "sizes" | "history";
 
-const TABS: { tab: StationTab; name: string; icon: string }[] = [
-	{ tab: "optimize", name: "Optimize", icon: "shrink" },
-	{ tab: "library", name: "Library", icon: "images" },
-	{ tab: "sizes", name: "Sizes in notes", icon: "scaling" },
-	{ tab: "history", name: "History", icon: "undo-2" },
+const TABS: { tab: StationTab; name: string; icon: string; detail: string }[] = [
+	{ tab: "optimize", name: "Optimize", icon: "shrink", detail: "Make pictures smaller or change their file type." },
+	{
+		tab: "library",
+		name: "Library",
+		icon: "images",
+		detail: "See every picture and fix what is unused, doubled or gone.",
+	},
+	{
+		tab: "sizes",
+		name: "Sizes in notes",
+		icon: "scaling",
+		detail: "Decide how big pictures look. The files stay the same.",
+	},
+	{ tab: "history", name: "History", icon: "undo-2", detail: "Put back anything the station changed." },
 ];
 
 export class StationView extends ItemView {
@@ -70,13 +81,14 @@ export class StationView extends ItemView {
 		this.tab = tab;
 		if (!this.panelEl) return;
 		this.tabsEl.empty();
-		for (const { tab: each, name, icon } of TABS) {
+		for (const { tab: each, name, icon: symbol, detail } of TABS) {
 			const button = this.tabsEl.createEl("button", {
 				cls: "ims-tab",
 				attr: { role: "tab", "aria-selected": String(each === tab) },
 			});
-			setIcon(button.createSpan({ cls: "ims-tab-icon" }), icon);
+			icon(button, symbol);
 			button.createSpan({ text: name });
+			tip(button, detail, name);
 			button.addEventListener("click", () => {
 				this.show(each);
 				this.app.workspace.requestSaveLayout();

@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SETTINGS, readSettings, sameRecipe } from "../../src/settings";
+import { sameRecipe } from "../../src/recipe";
+import { DEFAULT_SETTINGS, readSettings } from "../../src/settings";
 
 test("a first start compresses smartly and can be undone", () => {
 	const settings = readSettings(null);
 	assert.deepEqual(settings, DEFAULT_SETTINGS);
-	assert.equal(settings.recipe.method, "smart");
+	assert.equal(settings.recipe.type, "smart");
+	assert.equal(settings.recipe.detail, "balanced");
 	assert.deepEqual(settings.originals, { keep: "days", days: 30 });
 });
 
 test("what was saved comes back unchanged", () => {
 	const saved = {
 		...DEFAULT_SETTINGS,
-		recipe: { ...DEFAULT_SETTINGS.recipe, method: "convert" as const, format: "avif" as const, maxEdge: 1920 },
+		recipe: { ...DEFAULT_SETTINGS.recipe, type: "avif" as const, detail: "number" as const, maxEdge: 1920 },
 		originals: { keep: "never" as const },
 		ignoredFolders: ["Private"],
 		sizeRules: [
@@ -32,7 +34,7 @@ test("what was saved comes back unchanged", () => {
 
 test("damaged values fall back one by one instead of breaking the rest", () => {
 	const settings = readSettings({
-		recipe: { method: "explode", quality: 900, maxEdge: -4, matte: "red", fidelity: "highest" },
+		recipe: { type: "explode", quality: 900, maxEdge: -4, matte: "red", detail: "highest" },
 		originals: { keep: "days", days: "soon" },
 		ignoredFolders: "Media",
 		sizeRules: [
@@ -40,7 +42,7 @@ test("damaged values fall back one by one instead of breaking the rest", () => {
 			null,
 		],
 	});
-	assert.ok(sameRecipe(settings.recipe, { ...DEFAULT_SETTINGS.recipe, fidelity: "highest" }));
+	assert.ok(sameRecipe(settings.recipe, { ...DEFAULT_SETTINGS.recipe, detail: "highest" }));
 	assert.deepEqual(settings.originals, { keep: "days", days: 30 });
 	assert.deepEqual(settings.ignoredFolders, []);
 	assert.equal(settings.sizeRules.length, 2);

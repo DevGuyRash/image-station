@@ -1,39 +1,67 @@
-import { Component, debounce, Notice, setIcon, type TFile } from "obsidian";
-import type { JobItem, OptimizeOutcome, Recipe } from "../contracts";
+import { Component, debounce, Notice, Platform, setIcon, type TFile } from "obsidian";
+import type { JobItem, Recipe, Trial } from "../contracts";
 import type ImageStation from "../main";
-import { sameRecipe } from "../settings";
+import { sameRecipe } from "../recipe";
+import { detailsLeft } from "../words";
+import { actionButton, icon, paintBar, redraw, renderChange, renderChoice, renderKind, tip } from "./controls";
 import { chooseFolder } from "./dialogs";
 import { picturesFrom } from "./drops";
-import { countNotes, countPictures, describeChange, errorText, formatBytes } from "./format";
-import { renderRecipe } from "./recipe-panel";
+import { weigh, type Estimate } from "./forecast";
+import { countNotes, countPictures, errorText, formatBytes } from "./format";
+import { describeRecipe, redraws, renderRecipe } from "./recipe-panel";
 import { CompareStage } from "./stage";
-import { detailsLeft, whyUnchanged } from "../words";
+import { keyOf, type Listed } from "./store";
 import { createThumb, pictureUrl } from "./thumb";
 
 interface Row {
+	picture: Listed;
 	element: HTMLElement;
 	thumb: HTMLElement;
 	name: HTMLElement;
-	note: HTMLElement;
 	size: HTMLElement;
+	bar: HTMLElement;
+	foot: HTMLElement;
 	signature: string;
 }
 
-/** Drop pictures, see what would happen to one of them, then run the lot. */
+/** What a row says, whether it is a forecast or what really happened. */
+interface Standing {
+	status: "unknown" | "working" | "changed" | "unchanged" | "failed";
+	before: number;
+	after: number;
+	note: string;
+	newPath?: string;
+}
+
+/** Longer lists wait for a click, because trying a whole vault takes a while and drains a phone. */
+const FORECAST_LIMIT = Platform.isMobile ? 12 : 60;
+
+/** Drop pictures, see what would happen to each of them, then run the lot. */
 export class OptimizeTab extends Component {
 	private readonly rows = new Map<string, Row>();
 	private list!: HTMLElement;
 	private drop!: HTMLElement;
 	private summary!: HTMLElement;
+	private summaryButtons!: HTMLElement;
 	private recipe!: HTMLElement;
 	private actions!: HTMLElement;
 	private stage!: CompareStage;
 	private verdict!: HTMLElement;
 	private selected: string | null = null;
+	/** Whether the choices below belong to the selected picture alone. */
+	private alone = false;
+	private everySize = false;
 	private trial: AbortController | null = null;
 	private trialUrls: string[] = [];
-	private biggest = 1;
-	private readonly tryLater = debounce(() => void this.tryOut(), 300, true);
+	private widest = 1;
+	private readonly tryLater = debounce(
+		() => {
+			void this.tryOut();
+			this.forecast();
+		},
+		300,
+		true,
+	);
 
 	constructor(
 		private readonly plugin: ImageStation,
@@ -48,7 +76,9 @@ export class OptimizeTab extends Component {
 		const pile = root.createDiv({ cls: "ims-pile" });
 		this.drop = pile.createDiv({ cls: "ims-drop" });
 		this.renderDrop();
-		this.summary = pile.createDiv({ cls: "ims-summary", attr: { "aria-live": "polite" } });
+		const head = pile.createDiv({ cls: "ims-summary" });
+		this.summary = head.createDiv({ cls: "ims-summary-facts" });
+		this.summaryButtons = head.createDiv({ cls: "ims-summary-buttons" });
 		this.list = pile.createDiv({
 			cls: "ims-list",
 			attr: { role: "listbox", "aria-label": "Pictures to optimize" },
@@ -62,14 +92,16 @@ export class OptimizeTab extends Component {
 
 		this.registerEvent(station.on("queue", () => this.renderQueue()));
 		this.registerEvent(station.on("progress", () => this.renderProgress()));
+		this.registerEvent(station.on("forecast", () => this.renderProgress()));
 		this.registerEvent(station.on("recipe", () => this.onRecipe()));
-		this.renderRecipe();
 		this.renderQueue();
+		this.renderRecipe();
 	}
 
 	override onunload(): void {
 		this.trial?.abort();
 		this.tryLater.cancel();
+		this.plugin.station.forecast.want([]);
 		this.releaseTrial();
 		this.stage.destroy();
 	}
@@ -84,15 +116,28 @@ export class OptimizeTab extends Component {
 			text: "From your computer or from the file list. Nothing changes until you press Optimize.",
 		});
 		const buttons = this.drop.createDiv({ cls: "ims-drop-buttons" });
-		const add = (label: string, action: () => void) =>
-			buttons.createEl("button", { text: label }).addEventListener("click", action);
-		add("Choose a folder", () =>
-			chooseFolder(app, (folder) =>
-				this.addOrSay(this.plugin.library.picturesUnder(folder, true), "in that folder"),
-			),
+		const { library } = this.plugin;
+		actionButton(
+			buttons,
+			{
+				icon: "folder-plus",
+				text: "Choose a folder",
+				detail: "Adds every picture in a folder and its subfolders.",
+			},
+			() => chooseFolder(app, (folder) => this.addOrSay(library.picturesUnder(folder, true), "in that folder")),
 		);
-		add("Pictures in this note", () => void this.addFromNote());
-		add("Whole vault", () => this.addOrSay(this.plugin.library.picturesUnder("", true), "in this vault"));
+		actionButton(
+			buttons,
+			{
+				icon: "file-image",
+				text: "Pictures in this note",
+				detail: "Adds the pictures shown by the note you last had open.",
+			},
+			() => void this.addFromNote(),
+		);
+		actionButton(buttons, { icon: "vault", text: "Whole vault", detail: "Adds every picture in this vault." }, () =>
+			this.addOrSay(library.picturesUnder("", true), "in this vault"),
+		);
 		const input = this.drop.createEl("input", {
 			cls: "ims-hidden",
 			type: "file",
@@ -102,7 +147,15 @@ export class OptimizeTab extends Component {
 				"aria-label": "Pictures from this device",
 			},
 		});
-		add("From this device", () => input.click());
+		actionButton(
+			buttons,
+			{
+				icon: "hard-drive-upload",
+				text: "From this device",
+				detail: "Picks pictures outside the vault. They are saved into it when you press Optimize.",
+			},
+			() => input.click(),
+		);
 		input.addEventListener("change", () => {
 			station.addArrivals(picturesFrom(input.files));
 			input.value = "";
@@ -127,25 +180,14 @@ export class OptimizeTab extends Component {
 
 	private renderQueue(): void {
 		const { station, app, engine } = this.plugin;
+		const { pictures } = station;
 		this.list.empty();
 		this.rows.clear();
-		this.parent.toggleClass("has-pictures", station.count > 0);
-		const entries = [
-			...station.arrivals.map(({ id, name, bytes, url }) => ({
-				key: id,
-				name,
-				size: bytes.size,
-				url,
-				file: null,
-			})),
-			...station.files.map((file) => ({ key: file.path, name: file.name, size: file.stat.size, url: "", file })),
-		];
-		this.biggest = Math.max(
-			1,
-			...entries.map(({ size }) => size),
-			...(station.items ?? []).map((item) => item.sizeBefore),
-		);
-		for (const { key, name, size, url, file } of entries) {
+		this.parent.toggleClass("has-pictures", pictures.length > 0);
+		if (!pictures.length) this.everySize = false;
+		for (const picture of pictures) {
+			const key = keyOf(picture);
+			const file = "stat" in picture ? picture : null;
 			const element = this.list.createDiv({
 				cls: "ims-row",
 				attr: { role: "option", tabindex: "0", "aria-selected": "false" },
@@ -154,109 +196,153 @@ export class OptimizeTab extends Component {
 			if (file) thumb = createThumb(element, app, engine, file);
 			else {
 				thumb = element.createDiv({ cls: "ims-thumb" });
-				thumb.createEl("img", { attr: { src: url, alt: "", loading: "lazy" } });
+				thumb.createEl("img", { attr: { src: "url" in picture ? picture.url : "", alt: "", loading: "lazy" } });
 			}
 			const body = element.createDiv({ cls: "ims-row-body" });
 			const top = body.createDiv({ cls: "ims-row-top" });
-			const label = top.createSpan({ cls: "ims-row-name", text: name, attr: { title: file?.path ?? name } });
-			const sizeLabel = top.createSpan({ cls: "ims-row-size", text: formatBytes(size) });
-			body.createDiv({ cls: "ims-bar" }).createDiv({ cls: "ims-bar-fill" });
-			const note = body.createDiv({
-				cls: "ims-row-note",
-				text: file ? "" : "New. Will be saved into your vault.",
-			});
-			const remove = element.createEl("button", {
-				cls: "clickable-icon ims-row-remove",
-				attr: { "aria-label": `Take ${name} off the list` },
-			});
+			const name = top.createSpan({ cls: "ims-row-name", text: picture.name });
+			tip(name, file?.path ?? "New. It will be saved into your vault.", "");
+			const size = top.createSpan({ cls: "ims-row-size" });
+			const bar = body.createDiv({ cls: "ims-bar" });
+			const foot = body.createDiv({ cls: "ims-row-foot" });
+			const remove = element.createEl("button", { cls: "clickable-icon ims-row-remove" });
 			setIcon(remove, "x");
+			tip(remove, `Take ${picture.name} off the list`);
 			remove.addEventListener("click", (event) => {
 				event.stopPropagation();
 				station.remove(key);
 			});
-			element.setCssProps({ "--ims-was": String(size / this.biggest), "--ims-now": String(size / this.biggest) });
 			element.addEventListener("click", () => this.select(key));
 			element.addEventListener("keydown", (event) => {
-				if (event.key === "Enter" || event.key === " ") {
+				if (event.target === element && (event.key === "Enter" || event.key === " ")) {
 					event.preventDefault();
 					this.select(key);
 				}
 			});
-			this.rows.set(key, { element, thumb, name: label, note, size: sizeLabel, signature: "" });
+			this.rows.set(key, { picture, element, thumb, name, size, bar, foot, signature: "" });
 		}
-		this.renderProgress();
-		if (station.items) return;
-		const first = entries[0]?.key ?? null;
-		if (!this.selected || !this.rows.has(this.selected)) {
-			if (first) this.select(first);
+		if (!station.items && (!this.selected || !this.rows.has(this.selected))) {
+			const first = pictures[0];
+			if (first) this.select(keyOf(first));
 			else {
 				this.selected = null;
+				this.alone = false;
 				this.trial?.abort();
 				this.verdict.empty();
 				this.stage.clear("Add a picture to see the difference before anything changes.");
 			}
 		} else this.markSelected();
+		this.renderProgress();
+		this.renderRecipe();
+		this.forecast();
+	}
+
+	private get tooMany(): boolean {
+		return !this.everySize && this.plugin.station.count > FORECAST_LIMIT;
+	}
+
+	/** Works out what every other picture would weigh. The selected one is tried out on the stage. */
+	private forecast(): void {
+		const { station } = this.plugin;
+		const { pictures } = station;
+		const wanted = !station.items && !station.busy && !this.tooMany;
+		station.forecast.want(
+			wanted
+				? pictures
+						.filter((picture) => keyOf(picture) !== this.selected)
+						.map((picture) => ({ picture, recipe: station.recipeFor(picture) }))
+				: [],
+		);
+		this.renderProgress();
 	}
 
 	private renderProgress(): void {
 		const { station } = this.plugin;
-		for (const item of station.items ?? []) this.paintRow(item);
-		this.element("is-busy", station.busy);
-		this.renderSummary();
+		const items = new Map(station.items?.map((item) => [item.path, item]));
+		const standings = Array.from(this.rows, ([key, row]) => ({
+			row,
+			standing: this.standing(row.picture, items.get(key)),
+		}));
+		this.widest = Math.max(1, ...standings.map(({ standing: { before, after } }) => Math.max(before, after)));
+		for (const { row, standing } of standings) this.paintRow(row, standing);
+		this.parent.toggleClass("is-busy", station.busy);
+		this.parent.toggleClass("is-finished", station.finished);
+		const all = standings.map(({ standing }) => standing);
+		this.renderSummary(all);
+		this.renderSummaryButtons(this.tooMany && all.some(({ status }) => status === "unknown"));
 		this.renderActions();
 	}
 
-	private element(cls: string, on: boolean): void {
-		this.parent.toggleClass(cls, on);
+	private standing(picture: Listed, item: JobItem | undefined): Standing {
+		const { station } = this.plugin;
+		if (!item) {
+			const before = weigh(picture);
+			const estimate = station.forecast.get({ picture, recipe: station.recipeFor(picture) });
+			if (!estimate) return { status: "unknown", before, after: before, note: "" };
+			return estimate.status === "changed"
+				? { status: "changed", before, after: estimate.after, note: estimate.technique }
+				: { status: estimate.status, before, after: before, note: estimate.detail };
+		}
+		const { status, sizeBefore: before, sizeAfter, newPath, detail = "" } = item;
+		if ((status === "done" || status === "ready") && sizeAfter !== undefined)
+			return { status: "changed", before, after: sizeAfter, note: detail, newPath };
+		if (status === "working") return { status: "working", before, after: before, note: "Working on it" };
+		if (status === "waiting") return { status: "unknown", before, after: before, note: "" };
+		const note = detail || (status === "cancelled" ? "Stopped before this one" : "");
+		return { status: status === "failed" ? "failed" : "unchanged", before, after: before, note };
 	}
 
-	private paintRow(item: JobItem): void {
-		const row = this.rows.get(item.path);
-		const signature = `${item.status}|${item.sizeAfter ?? ""}|${item.detail ?? ""}`;
-		if (!row || row.signature === signature) return;
+	private paintRow(row: Row, standing: Standing): void {
+		const { station } = this.plugin;
+		const own = station.hasOwn(row.picture) ? station.recipeFor(row.picture) : null;
+		const signature = JSON.stringify([standing, own, this.widest]);
+		if (row.signature === signature) return;
 		row.signature = signature;
-		row.element.setAttribute("data-status", item.status);
-		if ((item.status === "done" || item.status === "ready") && item.sizeAfter !== undefined) {
-			row.element.setCssProps({ "--ims-now": String(item.sizeAfter / this.biggest) });
-			row.size.setText(`${formatBytes(item.sizeBefore)} to ${formatBytes(item.sizeAfter)}`);
-			row.note.setText(
-				`${describeChange(item.sizeBefore, item.sizeAfter)}${item.detail ? `, ${item.detail}` : ""}`,
-			);
-			if (item.status === "done" && item.newPath && item.newPath !== item.path)
-				this.showNewFile(row, item.newPath);
-		} else if (item.status === "working") row.note.setText("Working on it");
-		else row.note.setText(item.detail ?? (item.status === "cancelled" ? "Stopped before this one" : ""));
+		const { status, before, after, note, newPath } = standing;
+		row.element.setAttribute("data-status", status);
+		row.size.setText(
+			status === "changed" ? `${formatBytes(before)} to ${formatBytes(after)}` : formatBytes(before),
+		);
+		paintBar(row.bar, before, after, this.widest);
+		row.foot.empty();
+		if (status === "changed") renderChange(row.foot, before, after);
+		if (note) tip(row.foot.createSpan({ cls: "ims-row-note", text: note }), note, "");
+		if (own) {
+			const badge = row.foot.createSpan({ cls: "ims-own" });
+			icon(badge, "sliders-horizontal");
+			badge.createSpan({ text: "Own settings" });
+			tip(badge, describeRecipe(own), "Own settings");
+		}
+		if (newPath) this.showNewFile(row, newPath);
 	}
 
 	/** The old file is gone once its replacement is saved, and its thumbnail with it. */
 	private showNewFile(row: Row, path: string): void {
 		const { app, engine } = this.plugin;
 		const file = app.vault.getFileByPath(path);
-		if (!file) return;
+		if (!file || row.element.getAttribute("data-path") === path) return;
+		row.element.setAttribute("data-path", path);
 		row.name.setText(file.name);
-		row.name.title = path;
+		tip(row.name, path, "");
 		const thumb = createThumb(row.element, app, engine, file);
 		row.thumb.replaceWith(thumb);
 		row.thumb = thumb;
 	}
 
-	private renderSummary(): void {
+	private renderSummary(standings: Standing[]): void {
 		const { station } = this.plugin;
 		const { items } = station;
+		const total = (list: Standing[], side: "before" | "after") =>
+			list.reduce((sum, standing) => sum + standing[side], 0);
 		this.summary.empty();
 		if (!items) {
-			if (!station.count) return;
-			const total =
-				station.files.reduce((sum, file) => sum + file.stat.size, 0) +
-				station.arrivals.reduce((sum, { bytes }) => sum + bytes.size, 0);
-			this.summary.createSpan({ text: `${countPictures(station.count)}, ${formatBytes(total)}` });
-			this.linkButton(this.summary, "Clear the list", () => station.clear());
+			if (standings.length) this.renderForecast(standings, total(standings, "before"), total(standings, "after"));
 			return;
 		}
-		const done = items.filter(({ status }) => status === "done" || status === "ready");
+		const done = standings.filter(({ status }) => status === "changed");
 		const failed = items.filter(({ status }) => status === "failed").length;
-		const before = done.reduce((sum, item) => sum + item.sizeBefore, 0);
-		const after = done.reduce((sum, item) => sum + (item.sizeAfter ?? 0), 0);
+		const before = total(done, "before");
+		const after = total(done, "after");
 		const settled = items.filter(({ status }) => status !== "waiting" && status !== "working").length;
 		if (station.busy) {
 			const meter = this.summary.createEl("progress", {
@@ -264,16 +350,16 @@ export class OptimizeTab extends Component {
 				attr: { max: String(items.length) },
 			});
 			meter.value = settled;
-			const saved = formatBytes(Math.max(0, before - after));
 			this.summary.createSpan({
 				text:
 					settled < items.length
-						? `${settled} of ${items.length} finished. ${saved} smaller so far.`
+						? `${settled} of ${items.length} finished.`
 						: "Saving the pictures and updating your notes.",
 			});
+			if (done.length) renderChange(this.summary, before, after);
 			return;
 		}
-		this.summary.createDiv({
+		const headline = this.summary.createDiv({
 			cls: "ims-headline",
 			text: done.length
 				? after <= before
@@ -281,18 +367,97 @@ export class OptimizeTab extends Component {
 					: `Converted ${countPictures(done.length)}`
 				: "Nothing needed changing",
 		});
+		if (done.length && after < before) headline.setAttribute("data-change", "smaller");
+		if (done.length) {
+			const facts = this.summary.createDiv({ cls: "ims-total-facts" });
+			facts.createSpan({
+				text: `${countPictures(done.length)} went from ${formatBytes(before)} to ${formatBytes(after)}`,
+			});
+			renderChange(facts, before, after);
+		}
 		const facts = [
-			done.length
-				? `${countPictures(done.length)} went from ${formatBytes(before)} to ${formatBytes(after)}.`
-				: "",
 			station.notesUpdated ? `Links in ${countNotes(station.notesUpdated)} were updated.` : "",
 			failed ? `${countPictures(failed)} could not be optimized. The reason is next to each one.` : "",
-		];
-		this.summary.createDiv({ text: facts.filter(Boolean).join(" ") });
-		const buttons = this.summary.createDiv({ cls: "ims-summary-buttons" });
+		]
+			.filter(Boolean)
+			.join(" ");
+		if (facts) this.summary.createDiv({ cls: "ims-row-note", text: facts });
+	}
+
+	private renderSummaryButtons(waiting: boolean): void {
+		const { station } = this.plugin;
 		const { runIds } = station;
-		if (runIds.length) this.linkButton(buttons, "Put everything back", () => void this.putBack(runIds));
-		this.linkButton(buttons, "Start a new list", () => station.clear());
+		const state = [waiting, station.count > 0, station.busy, station.finished, ...runIds].join();
+		if (!changedState(this.summaryButtons, state)) return;
+		const buttons = this.summaryButtons;
+		buttons.empty();
+		if (!station.count || station.busy) return;
+		if (!station.finished) {
+			if (waiting)
+				actionButton(
+					buttons,
+					{
+						icon: "gauge",
+						text: "See every new size",
+						detail: "Tries out the whole list without changing anything. This can take a while.",
+					},
+					() => {
+						this.everySize = true;
+						this.forecast();
+					},
+				);
+			actionButton(
+				buttons,
+				{
+					icon: "list-x",
+					text: "Clear the list",
+					detail: "Empties this list. Your pictures stay as they are.",
+				},
+				() => station.clear(),
+			);
+			return;
+		}
+		if (runIds.length)
+			actionButton(
+				buttons,
+				{
+					icon: "undo-2",
+					text: "Put everything back",
+					detail: "Brings back the originals of this run, and the links in your notes.",
+				},
+				() => void this.putBack(runIds),
+			);
+		actionButton(
+			buttons,
+			{
+				icon: "list-restart",
+				text: "Start a new list",
+				detail: "Empties this list. Your pictures stay as they are.",
+			},
+			() => station.clear(),
+		);
+	}
+
+	/** What the whole list weighs now, and what it would weigh. */
+	private renderForecast(standings: Standing[], before: number, after: number): void {
+		const open = standings.filter(({ status }) => status === "unknown").length;
+		const known = standings.length - open;
+		const facts = this.summary.createDiv({ cls: "ims-total-facts" });
+		facts.createSpan({
+			cls: "ims-total-size",
+			text:
+				`${countPictures(standings.length)}, ${formatBytes(before)}` +
+				(open || after === before ? "" : ` to ${formatBytes(after)}`),
+		});
+		if (known && !open) renderChange(facts, before, after);
+		const bar = this.summary.createDiv({ cls: "ims-bar is-total" });
+		paintBar(bar, before, after, Math.max(before, after, 1));
+		tip(bar, "What stays, what you save in green, and what gets added in red.", "");
+		if (open && !this.tooMany)
+			this.summary.createSpan({
+				cls: "ims-row-note",
+				text: `Working out the new sizes, ${known} of ${standings.length}`,
+			});
 	}
 
 	private async putBack(runIds: string[]): Promise<void> {
@@ -300,67 +465,157 @@ export class OptimizeTab extends Component {
 		this.plugin.station.clear();
 	}
 
-	private linkButton(parent: HTMLElement, text: string, action: () => void): void {
-		parent.createEl("button", { text }).addEventListener("click", action);
-	}
-
 	// ------------------------------------------------------------ the bench
 
-	private renderRecipe(): void {
-		this.recipe.empty();
-		renderRecipe(this.recipe, this.plugin.station.recipe, (change) => this.plugin.station.setRecipe(change));
+	private get picture(): Listed | null {
+		return (this.selected && this.rows.get(this.selected)?.picture) || null;
 	}
 
-	private shownRecipe: Recipe | null = null;
+	private renderRecipe(): void {
+		const { station } = this.plugin;
+		const picture = station.items ? null : this.picture;
+		const alone = this.alone && picture !== null;
+		redraw(this.recipe, () => {
+			if (picture && (station.count > 1 || station.hasOwn(picture))) this.renderScope(picture, alone);
+			const recipe = alone ? station.recipeFor(picture) : station.recipe;
+			renderRecipe(this.recipe, recipe, (change) => {
+				station.setRecipe(change, alone ? picture : undefined);
+				if (redraws(change)) this.renderRecipe();
+			});
+		});
+		this.recipe.toggleClass("is-own", alone);
+	}
+
+	/** Who the choices below are for: everyone, or only the picture on the stage. */
+	private renderScope(picture: Listed, alone: boolean): void {
+		const { station } = this.plugin;
+		const own = station.hasOwn(picture);
+		const others = station.ownCount;
+		const box = this.recipe.createDiv({ cls: "ims-scope" });
+		const head = box.createDiv({ cls: "ims-group-head" });
+		icon(head, "sliders-horizontal", "pink");
+		head.createSpan({ text: "Who these settings are for" });
+		renderChoice<"all" | "one">(
+			box,
+			"Who these settings are for",
+			[
+				{
+					value: "all",
+					name: "All pictures",
+					icon: "images",
+					detail: "Changes below reach every picture that has no settings of its own.",
+				},
+				{
+					value: "one",
+					name: "Only this one",
+					icon: "image",
+					detail: `Changes below reach only ${picture.name}. The others keep the shared settings.`,
+				},
+			],
+			alone ? "one" : "all",
+			(scope) => {
+				this.alone = scope === "one";
+				this.renderRecipe();
+				this.renderActions();
+			},
+		);
+		const note = box.createDiv({ cls: "ims-group-detail" });
+		if (!alone)
+			note.setText(
+				others
+					? `${countPictures(others)} ${others === 1 ? "has its" : "have their"} own settings and will not follow along.`
+					: "Every picture on the list follows these.",
+			);
+		else if (own) note.setText(`${picture.name} has its own settings. Shared changes no longer reach it.`);
+		else note.setText(`Change anything below and ${picture.name} gets its own settings.`);
+		if (alone && own)
+			actionButton(
+				box,
+				{
+					icon: "undo-2",
+					text: "Use the shared settings again",
+					detail: `Drops what you set for ${picture.name}, so it follows all the others.`,
+				},
+				() => {
+					this.alone = false;
+					station.share(picture);
+					this.renderRecipe();
+				},
+			);
+	}
 
 	private onRecipe(): void {
-		const { recipe } = this.plugin.station;
-		const shown = this.shownRecipe;
-		const layoutChanged =
-			!shown ||
-			shown.method !== recipe.method ||
-			shown.format !== recipe.format ||
-			shown.fidelity !== recipe.fidelity;
-		this.shownRecipe = recipe;
-		if (layoutChanged) this.renderRecipe();
-		this.renderActions();
+		this.renderProgress();
 		if (!this.plugin.station.items) this.tryLater();
 	}
 
 	private renderActions(): void {
 		const { station, settings } = this.plugin;
-		this.actions.empty();
-		const running = station.busy;
-		const label = running ? "Stop and keep the finished ones" : `Optimize ${countPictures(station.count)}`;
-		const run = this.actions.createEl("button", {
-			cls: running ? "" : "mod-cta",
-			text: station.count || running ? label : "Optimize",
+		const usual = sameRecipe(station.recipe, settings.recipe);
+		const state = [station.busy, station.finished, station.count, this.alone, usual].join();
+		if (!changedState(this.actions, state)) return;
+		redraw(this.actions, () => {
+			if (station.busy)
+				actionButton(
+					this.actions,
+					{
+						icon: "square",
+						text: "Stop and keep the finished ones",
+						detail: "Pictures that are already compressed are saved. The rest stay as they are.",
+					},
+					() => station.stop(),
+				);
+			else {
+				const run = actionButton(
+					this.actions,
+					{
+						icon: "shrink",
+						text: station.count ? `Optimize ${countPictures(station.count)}` : "Optimize",
+						detail: "Saves the new files and updates your notes. History can put everything back.",
+						cls: "mod-cta",
+					},
+					() => void this.start(),
+				);
+				run.disabled = station.count === 0 || station.finished;
+			}
+			if (station.busy || this.alone || usual) return;
+			actionButton(
+				this.actions,
+				{
+					icon: "bookmark",
+					text: "Use these choices every time",
+					detail: "New lists, the right-click menu and pictures you add start with these.",
+				},
+				() => {
+					settings.recipe = { ...station.recipe };
+					void this.plugin.saveSettings().then(() => {
+						new Notice("Saved. New lists start with these choices.");
+						this.renderActions();
+					});
+				},
+			);
 		});
-		run.disabled = !running && (station.count === 0 || station.finished);
-		run.addEventListener("click", () => (station.busy ? station.stop() : void this.start()));
-		if (!running && !sameRecipe(station.recipe, settings.recipe)) {
-			this.linkButton(this.actions, "Use these choices every time", () => {
-				settings.recipe = { ...station.recipe };
-				void this.plugin.saveSettings().then(() => {
-					new Notice("Saved. New lists start with these choices.");
-					this.renderActions();
-				});
-			});
-		}
 	}
 
 	private async start(): Promise<void> {
 		this.trial?.abort();
 		this.stage.setMessage("");
-		await this.plugin.station.start();
+		this.alone = false;
+		const started = this.plugin.station.start();
+		this.renderRecipe();
+		await started;
 	}
 
 	// ------------------------------------------------------------ trying a recipe on one picture
 
 	private select(key: string): void {
 		this.selected = key;
+		this.alone = this.picture !== null && this.plugin.station.hasOwn(this.picture);
 		this.markSelected();
+		this.renderRecipe();
+		this.renderActions();
 		void this.tryOut();
+		this.forecast();
 	}
 
 	private markSelected(): void {
@@ -376,10 +631,10 @@ export class OptimizeTab extends Component {
 	}
 
 	private async tryOut(): Promise<void> {
-		const { station, engine, app } = this.plugin;
-		const key = this.selected;
-		const finished = station.items?.find((item) => item.path === key);
-		if (!key || station.busy) return;
+		const { station, actions, engine, app } = this.plugin;
+		const { picture } = this;
+		if (!picture || station.busy) return;
+		const finished = station.items?.find((item) => item.path === this.selected);
 		if (finished) {
 			await this.showResult(finished);
 			return;
@@ -387,43 +642,39 @@ export class OptimizeTab extends Component {
 		this.trial?.abort();
 		const trial = new AbortController();
 		this.trial = trial;
-		const file = station.files.find(({ path }) => path === key);
-		const arrival = station.arrivals.find(({ id }) => id === key);
-		const name = file?.name ?? arrival?.name ?? "";
+		const recipe = station.recipeFor(picture);
+		const remember = (estimate: Estimate) => station.forecast.set({ picture, recipe }, estimate);
 		const urls: string[] = [];
-		const local = (bytes: BlobPart, type: string) => {
-			const url = URL.createObjectURL(new Blob([bytes], { type }));
-			urls.push(url);
-			return url;
-		};
 		try {
-			const bytes = file ? await app.vault.readBinary(file) : await arrival?.bytes.arrayBuffer();
-			if (!bytes || trial.signal.aborted) return;
-			const size = bytes.byteLength;
-			const source = file
-				? await pictureUrl(app, engine, file, 2400)
-				: { url: arrival?.url ?? "", temporary: false };
+			const before = weigh(picture);
+			const source =
+				"stat" in picture
+					? await pictureUrl(app, engine, picture, 2400)
+					: { url: picture.url, temporary: false };
 			if (source.temporary) urls.push(source.url);
 			if (trial.signal.aborted) return;
-			this.stage.show({ url: source.url, label: "Now", bytes: size }, null);
+			const now = { url: source.url, label: "Now", bytes: before };
+			this.stage.show(now, null);
 			this.stage.setMessage("Trying it out", true);
-			this.verdict.setText("");
-			const outcome = await engine.optimize(bytes.slice(0), name, station.recipe, { signal: trial.signal });
+			this.verdict.empty();
+			const outcome = await actions.tryOut(picture, recipe, { signal: trial.signal });
 			if (trial.signal.aborted) return;
 			this.stage.setMessage("");
 			if (outcome.status === "unchanged") {
-				this.verdict.setText(whyUnchanged(outcome, station.recipe));
+				remember(outcome);
+				this.verdict.setText(outcome.detail);
 				return;
 			}
-			const after = local(outcome.bytes, mimeType(outcome));
-			this.stage.show(
-				{ url: source.url, label: "Now", bytes: size },
-				{ url: after, label: "After", bytes: outcome.bytes.byteLength },
-			);
-			this.renderVerdict(size, outcome);
+			const after = outcome.bytes.byteLength;
+			remember({ status: "changed", after, technique: outcome.technique });
+			const url = URL.createObjectURL(new Blob([outcome.bytes], { type: mimeType(outcome) }));
+			urls.push(url);
+			this.stage.show(now, { url, label: "After", bytes: after });
+			this.renderVerdict(before, outcome, recipe);
 		} catch (error) {
 			if (trial.signal.aborted) return;
 			this.stage.setMessage("");
+			remember({ status: "failed", detail: errorText(error) });
 			this.verdict.setText(errorText(error));
 		} finally {
 			if (trial.signal.aborted) for (const url of urls) URL.revokeObjectURL(url);
@@ -434,15 +685,25 @@ export class OptimizeTab extends Component {
 		}
 	}
 
-	private renderVerdict(before: number, outcome: Extract<OptimizeOutcome, { status: "optimized" }>): void {
+	private renderVerdict(before: number, outcome: Changed, recipe: Recipe): void {
 		this.verdict.empty();
-		this.verdict.createEl("strong", { text: describeChange(before, outcome.bytes.byteLength) });
+		renderChange(this.verdict, before, outcome.bytes.byteLength);
+		if (outcome.before.kind !== outcome.after.kind) {
+			const types = this.verdict.createSpan({ cls: "ims-kinds" });
+			renderKind(types, outcome.before.kind);
+			icon(types, "arrow-right");
+			renderKind(types, outcome.after.kind);
+		}
 		const scaled = outcome.after.width !== outcome.before.width && outcome.after.width > 0;
 		const facts = [
-			outcome.technique,
+			// The arrow above already names the new type.
+			outcome.technique.replace(
+				/^(?:WebP|AVIF|JPEG|PNG)(?:, | (?=with))?/,
+				outcome.before.kind === outcome.after.kind ? "$&" : "",
+			),
 			scaled ? `scaled to ${outcome.after.width} × ${outcome.after.height} pixels` : "",
 		];
-		const warning = detailsLeft(outcome.after, this.plugin.station.recipe);
+		const warning = detailsLeft(outcome.after, recipe);
 		this.verdict.createSpan({ text: facts.filter(Boolean).join(", ") + (warning && `. ${warning}`) });
 	}
 
@@ -472,11 +733,22 @@ export class OptimizeTab extends Component {
 			this.trialUrls = [before];
 			this.stage.show({ url: before, label: "Before", bytes: item.sizeBefore }, after);
 		} else this.stage.show(after, null);
-		this.verdict.setText([describeChange(item.sizeBefore, after.bytes), item.detail].filter(Boolean).join(", "));
+		this.verdict.empty();
+		renderChange(this.verdict, item.sizeBefore, after.bytes);
+		this.verdict.createSpan({ text: item.detail ?? "" });
 	}
 }
 
-function mimeType(outcome: Extract<OptimizeOutcome, { status: "optimized" }>): string {
+/** Whether buttons have to be drawn again. Replacing one under the pointer between press and release loses the click. */
+function changedState(element: HTMLElement, state: string): boolean {
+	if (element.getAttribute("data-state") === state) return false;
+	element.setAttribute("data-state", state);
+	return true;
+}
+
+type Changed = Extract<Trial, { status: "optimized" }>;
+
+function mimeType(outcome: Changed): string {
 	return outcome.kind === "svg" ? "image/svg+xml" : `image/${outcome.kind}`;
 }
 

@@ -131,7 +131,7 @@ describe("picture safeguards", () => {
 			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
 			const job = await actions.add(
 				[{ name: "busy.png", bytes: new Blob([bytes]) }],
-				{ ...settings.recipe, method: "convert", format: "webp" },
+				{ ...settings.recipe, type: "webp", detail: "number" },
 				{ folder: "", sourcePath: "" },
 			).done;
 			const other = await v.createBinary("known.png", bytes);

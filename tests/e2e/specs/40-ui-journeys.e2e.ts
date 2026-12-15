@@ -82,7 +82,7 @@ describe("the station", () => {
 
 		await withPlugin((plugin) => plugin.openOptimize(plugin.library.picturesUnder("Media", true)));
 		await expect($$(".ims-row")).toBeElementsArrayOfSize(2);
-		await $(".ims-verdict strong").waitForDisplayed({ timeout: 60_000 });
+		await $(".ims-verdict .ims-change").waitForDisplayed({ timeout: 60_000 });
 		await press("Optimize 2 pictures");
 		await finishRun();
 
@@ -218,9 +218,9 @@ describe("the station", () => {
 		await createPicture("spare.png", 300, 200, 2);
 		await createNote("Note.md", "![[used.png]]\n");
 		await openTab("library");
-		const unused = $(`//*[contains(@class,"ims-segments")]//button[starts-with(normalize-space(),"Unused")]`);
+		const unused = $('.ims-choice[data-value="unused"]');
 		await unused.waitForDisplayed();
-		await browser.waitUntil(async () => (await unused.getText()) === "Unused 1");
+		await browser.waitUntil(async () => (await unused.$(".ims-count").getText()) === "1");
 		await unused.click();
 		await expect($$(".ims-tile")).toBeElementsArrayOfSize(1);
 		const tile = $(".ims-tile");
@@ -240,8 +240,9 @@ describe("the station", () => {
 		await createNote("A.md", "![[one.png]]\n");
 		await createNote("B.md", "![[two.png|200]]\n");
 		await openTab("library");
-		const filter = $(`//*[contains(@class,"ims-segments")]//button[normalize-space()="Duplicates 1"]`);
+		const filter = $('.ims-choice[data-value="duplicates"]');
 		await filter.waitForDisplayed({ timeout: 15_000 });
+		await browser.waitUntil(async () => (await filter.$(".ims-count").getText()) === "1");
 		await filter.click();
 		const keep = $(
 			`//*[contains(@class,"ims-tile") and @data-path="one.png"]//button[normalize-space()="Keep this one"]`,
@@ -273,7 +274,7 @@ describe("the station", () => {
 			await plugin.actions.rename([{ file, newPath: "secret.png" }]);
 		});
 		await openEditor("secret.png");
-		await $('.ims-editor-tools [aria-label="Cover up"]').click();
+		await $('.ims-editor-tools [aria-label^="Cover up"]').click();
 		await $('.ims-swatch[aria-label="Black"]').click();
 		const frame = $(".ims-editor-frame");
 		await browser
@@ -437,14 +438,14 @@ describe("the station", () => {
 	it("remembers the station's choices only when asked", async () => {
 		await createPicture("a.png", 300, 200);
 		await withPlugin((plugin) => plugin.openOptimize(plugin.library.picturesUnder("", true)));
-		await $(`.ims-method input[value="lossless"]`).click();
-		expect(await withPlugin((plugin) => plugin.settings.recipe.method)).toBe("smart");
+		await $('.ims-choice[data-value="every-pixel"]').click();
+		expect(await withPlugin((plugin) => plugin.settings.recipe.detail)).toBe("balanced");
 		await press("Use these choices every time");
 		await browser.waitUntil(
-			async () => (await withPlugin((plugin) => plugin.settings.recipe.method)) === "lossless",
+			async () => (await withPlugin((plugin) => plugin.settings.recipe.detail)) === "every-pixel",
 		);
 		await withPlugin(async (plugin) => {
-			plugin.settings.recipe = { ...plugin.settings.recipe, method: "smart" };
+			plugin.settings.recipe = { ...plugin.settings.recipe, detail: "balanced" };
 			await plugin.saveSettings();
 		});
 	});

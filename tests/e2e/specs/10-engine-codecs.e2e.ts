@@ -1,7 +1,7 @@
 import { browser, expect } from "@wdio/globals";
 import { readFileSync } from "node:fs";
 import type ImageStation from "../../../src/main";
-import { DEFAULT_RECIPE } from "../../../src/settings";
+import { DEFAULT_RECIPE } from "../../../src/recipe";
 
 const fixture = (name: string) => readFileSync("tests/fixtures/engine/" + name).toString("base64");
 describe("Picture engine", () => {
@@ -25,9 +25,9 @@ describe("Picture engine", () => {
 						for (const format of ["png", "jpeg", "webp", "avif"] as const) {
 							const out = await engine.optimize(bytes, "wrong.jpg", {
 								...recipe,
-								method: "convert",
+								type: format,
+								detail: "number",
 								maxEdge: 48,
-								format,
 							});
 							if (out.status === "optimized") {
 								const check = await createImageBitmap(new Blob([out.bytes]));
@@ -81,8 +81,8 @@ describe("Displayed pixels", () => {
 				}
 				const still = await engine.optimize(bytes.buffer, "wrong", {
 					...recipe,
-					method: "convert",
-					format: "png",
+					type: "png",
+					detail: "number",
 				});
 				const out = await engine.optimize(bytes.buffer, "wrong", recipe);
 				if (out.status !== "optimized") return out;
@@ -118,8 +118,8 @@ describe("Displayed pixels", () => {
 				for (const format of ["png", "webp", "jpeg"] as const) {
 					const out = await engine.optimize(b.buffer, "test", {
 						...recipe,
-						method: "convert",
-						format,
+						type: format,
+						detail: "number",
 						keepMetadata: true,
 					});
 					if (out.status !== "optimized") throw new Error();
@@ -164,18 +164,18 @@ describe("Displayed pixels", () => {
 			const out = await engine.optimize(bytes, "test", recipe);
 			const converted = await engine.optimize(bytes, "test", {
 				...recipe,
-				method: "convert",
+				type: "png",
+				detail: "number",
 				drawings: true,
-				format: "png",
 				maxEdge: 1,
 			});
-			const left = await engine.optimize(bytes, "test", { ...recipe, method: "convert" });
+			const left = await engine.optimize(bytes, "test", { ...recipe, type: "webp", detail: "number" });
 			const animated = await engine.optimize(
 				new TextEncoder().encode(
 					svg.replace("</svg>", '<animate attributeName="opacity" dur="1s" values="0;1"/></svg>'),
 				).buffer,
 				"a",
-				{ ...recipe, method: "convert" },
+				{ ...recipe, type: "webp", detail: "number" },
 			);
 			if (out.status !== "optimized" || converted.status !== "optimized") return null;
 			const text = new TextDecoder().decode(out.bytes);
@@ -204,16 +204,17 @@ describe("Colour profiles", () => {
 			const ctx = canvas.getContext("2d", { colorSpace: "display-p3" })!;
 			ctx.fillStyle = "color(display-p3 1 0.2 0.1)";
 			ctx.fillRect(0, 0, 64, 64);
-			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
+			const png = await (await canvas.convertToBlob()).arrayBuffer();
+			const webp = await (await canvas.convertToBlob({ type: "image/webp", quality: 1 })).arrayBuffer();
 			const rows = [];
-			for (const format of ["png", "jpeg", "webp", "avif"] as const) {
-				const result = await engine.optimize(bytes, "test", {
-					...recipe,
-					method: "convert",
-					format,
-					quality: 95,
-				});
-				if (result.status !== "optimized") throw new Error();
+			for (const [type, detail, bytes] of [
+				["png", "every-pixel", webp],
+				["jpeg", "number", png],
+				["webp", "number", png],
+				["avif", "number", png],
+			] as const) {
+				const result = await engine.optimize(bytes.slice(0), "test", { ...recipe, type, detail, quality: 95 });
+				if (result.status !== "optimized") throw new Error(type);
 				const img = await createImageBitmap(new Blob([result.bytes]));
 				ctx.drawImage(img, 0, 0);
 				rows.push([...ctx.getImageData(0, 0, 1, 1, { colorSpace: "display-p3" }).data]);
@@ -242,12 +243,16 @@ describe("Optimization and worker lifetime", () => {
 			const pixels = ctx.getImageData(0, 0, 321, 225);
 			const bytes = await engine.encode(pixels, "png", 100);
 			const results = [];
-			for (const method of ["lossless", "same-type", "smart", "convert"] as const) {
+			const choices: [string, Partial<typeof recipe>][] = [
+				["lossless", { detail: "every-pixel" }],
+				["same-type", { type: "keep" }],
+				["smart", {}],
+				["convert", { type: "jpeg", detail: "number", quality: 96 }],
+			];
+			for (const [method, choice] of choices) {
 				const out = await engine.optimize(bytes.buffer, "test", {
 					...recipe,
-					method,
-					format: "jpeg",
-					quality: 96,
+					...choice,
 					matte: "#ff0000",
 				});
 				if (out.status !== "optimized") throw new Error(method);
@@ -301,7 +306,7 @@ describe("Optimization and worker lifetime", () => {
 		}, fixture("sample.png"));
 		expect(result).toEqual([true, ["PictureError", "PictureError", "PictureError"], "png", 96]);
 	});
-	it("spends more bytes at higher fidelity on a textured picture", async () => {
+	it("spends more bytes when more detail is kept on a textured picture", async () => {
 		const results = await browser.executeObsidian(async ({ app }, recipe) => {
 			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
 				.plugins["image-station"]!;
@@ -314,9 +319,9 @@ describe("Optimization and worker lifetime", () => {
 			}
 			const input = await engine.encode(image, "png", 100),
 				rows = [];
-			for (const fidelity of ["highest", "balanced", "smallest"] as const) {
-				const out = await engine.optimize(input.buffer, "texture", { ...recipe, fidelity });
-				if (out.status !== "optimized") throw new Error(fidelity);
+			for (const detail of ["highest", "balanced", "smallest"] as const) {
+				const out = await engine.optimize(input.buffer, "texture", { ...recipe, detail });
+				if (out.status !== "optimized") throw new Error(detail);
 				rows.push({ size: out.bytes.length, score: out.similarity });
 			}
 			return rows;
@@ -326,6 +331,91 @@ describe("Optimization and worker lifetime", () => {
 		expect(results[0]!.score).toBeGreaterThan(0.984);
 		expect(results[1]!.score).toBeGreaterThan(0.954);
 		expect(results[2]!.score).toBeGreaterThan(0.889);
+	});
+});
+
+describe("Converting with a chosen detail", () => {
+	it("makes the chosen type at every detail it can deliver, and never more bytes for less detail", async () => {
+		const rows = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(360, 240);
+			let seed = 11;
+			for (let i = 0; i < image.data.length; i += 4) {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				const x = (i / 4) % 360;
+				image.data.set([(x * 0.6 + (seed >>> 27)) | 0, 90 + (seed >>> 28), 200 - ((x / 3) | 0), 255], i);
+			}
+			const input = await engine.encode(image, "png", 100);
+			const rows: Record<string, { kind: string; sizes: number[] }> = {};
+			for (const type of ["webp", "avif", "jpeg", "png"] as const) {
+				const row = { kind: "", sizes: [] as number[] };
+				for (const detail of ["highest", "balanced", "smallest"] as const) {
+					// The PNG is made from a WebP, so that every result here is a change of type.
+					const from = type === "png" ? await engine.encode(image, "webp", 95) : input;
+					const out = await engine.optimize(from.slice().buffer, "a", { ...recipe, type, detail });
+					if (out.status !== "optimized") throw new Error(`${type} ${detail} ${out.reason}`);
+					row.kind = (await engine.inspect(out.bytes.slice().buffer, "a")).kind;
+					row.sizes.push(out.bytes.length);
+				}
+				rows[type] = row;
+			}
+			const exact = await engine.optimize(input.slice().buffer, "a", {
+				...recipe,
+				type: "webp",
+				detail: "every-pixel",
+			});
+			if (exact.status !== "optimized") throw new Error(exact.reason);
+			const context = new OffscreenCanvas(360, 240).getContext("2d")!;
+			context.drawImage(await createImageBitmap(new Blob([exact.bytes])), 0, 0);
+			const pixels = context.getImageData(0, 0, 360, 240).data;
+			const impossible = await engine.optimize(input.slice().buffer, "a", {
+				...recipe,
+				type: "jpeg",
+				detail: "every-pixel",
+			});
+			return {
+				rows,
+				exact: pixels.every((value, index) => value === image.data[index]),
+				impossible: impossible.status === "unchanged" && impossible.reason,
+			};
+		}, DEFAULT_RECIPE);
+		for (const type of ["webp", "avif", "jpeg"]) {
+			const { kind, sizes } = rows.rows[type]!;
+			expect(kind).toBe(type);
+			// Two levels may settle on the same quality, but less detail must never cost more.
+			expect(sizes[0]).toBeGreaterThanOrEqual(sizes[1]!);
+			expect(sizes[1]).toBeGreaterThanOrEqual(sizes[2]!);
+			expect(sizes[0]).toBeGreaterThan(sizes[2]!);
+		}
+		expect(rows.rows.png!.kind).toBe("png");
+		expect([rows.exact, rows.impossible]).toEqual([true, "unsupported"]);
+	});
+	it("converts even when the file grows, and keeps its type only when it shrinks", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(300, 200);
+			for (let i = 0; i < image.data.length; i += 4)
+				image.data.set([(i * 7) % 251, (i * 13) % 241, (i * 3) % 239, 255], i);
+			const jpeg = await engine.encode(image, "jpeg", 40);
+			const png = await engine.optimize(jpeg.slice().buffer, "a", {
+				...recipe,
+				type: "png",
+				detail: "every-pixel",
+			});
+			const same = await engine.optimize(jpeg.slice().buffer, "a", {
+				...recipe,
+				type: "jpeg",
+				detail: "highest",
+			});
+			return [
+				png.status === "optimized" && png.kind,
+				png.status === "optimized" && png.bytes.length > jpeg.length,
+				same.status === "unchanged" && same.reason,
+			];
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(["png", true, "already-small"]);
 	});
 });
 
@@ -345,9 +435,9 @@ describe("Same-type output", () => {
 				const input = await engine.encode(ctx.getImageData(0, 0, 480, 320), format, 98);
 				const out = await engine.optimize(input.buffer, "test.jpeg", {
 					...recipe,
-					method: "same-type",
+					type: "keep",
 					maxEdge: 120,
-					fidelity: "smallest",
+					detail: "smallest",
 				});
 				if (out.status !== "optimized") throw new Error(format);
 				const info = await engine.inspect(out.bytes.buffer, "test");
@@ -365,7 +455,7 @@ describe("Same-type output", () => {
 				'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><!-- removable comment padding for this example --><defs><mask id="m"><rect width="160" height="90" fill="white"/></mask><filter id="f"><feGaussianBlur stdDeviation="0.4"/></filter></defs><style>text{font-family:serif}</style><text      x = "12"    y = "38" mask="url(#m)" filter="url(#f)">A   B</text></svg>';
 			const out = await engine.optimize(new TextEncoder().encode(text).buffer, "test", {
 				...recipe,
-				method: "same-type",
+				type: "keep",
 			});
 			if (out.status !== "optimized") return null;
 			return [
@@ -406,14 +496,14 @@ describe("Camera details", () => {
 							: await engine
 									.optimize(photo.slice().buffer, "a", {
 										...recipe,
-										method: "convert",
-										format: kind,
+										type: kind,
+										detail: "number",
 										keepMetadata: true,
 									})
 									.then((out) => (out.status === "optimized" ? out.bytes : null));
 					if (!withDetails) throw new Error("not converted");
 					// Nothing can save this much, so only the details can change.
-					const strict = { ...recipe, method: "same-type" as const, minSavingPercent: 90 };
+					const strict = { ...recipe, type: "keep" as const, minSavingPercent: 90 };
 					const out = await engine.optimize(withDetails.slice().buffer, "a", strict);
 					const kept = await engine.optimize(withDetails.slice().buffer, "a", {
 						...strict,
@@ -516,8 +606,8 @@ describe("Camera details", () => {
 					photo.slice(2),
 					photo,
 				]).arrayBuffer();
-				const whole = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "lossless" });
-				const shrunk = await engine.optimize(pair.slice(0), "a", { ...recipe, method: "same-type" });
+				const whole = await engine.optimize(pair.slice(0), "a", { ...recipe, detail: "every-pixel" });
+				const shrunk = await engine.optimize(pair.slice(0), "a", { ...recipe, type: "keep" });
 				return [
 					whole.status === "unchanged" && whole.reason,
 					whole.before.hasMetadata,
@@ -527,7 +617,7 @@ describe("Camera details", () => {
 			fixture("oriented.jpg"),
 			recipe,
 		);
-		expect(result).toEqual(["unsupported-for-method", true, false]);
+		expect(result).toEqual(["unsupported", true, false]);
 	});
 
 	it("finds what ImageMagick writes about a photo, and reads a JPEG with a full Photoshop block", async () => {
@@ -555,7 +645,7 @@ describe("Camera details", () => {
 					found.push((await engine.inspect(await withText(type, key), "a.png")).hasMetadata);
 				const bare = await engine.optimize(await withText("zTXt", "Raw profile type exif"), "a.png", {
 					...recipe,
-					method: "same-type",
+					type: "keep",
 				});
 				const photo = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 				const block = new Uint8Array([255, 237, 255, 255, ...new Uint8Array(65533)]);
@@ -597,7 +687,11 @@ describe("Camera details", () => {
 				png.slice(33),
 			]).arrayBuffer();
 			const reasons = [];
-			for (const choice of [{}, { method: "convert" }, { method: "convert", drawings: true }] as const) {
+			for (const choice of [
+				{},
+				{ type: "webp", detail: "number" },
+				{ type: "webp", detail: "number", drawings: true },
+			] as const) {
 				const out = await engine.optimize(diagram.slice(0), "a.png", { ...recipe, ...choice });
 				reasons.push(out.status === "unchanged" ? out.reason : out.status);
 			}
@@ -643,13 +737,13 @@ describe("Camera details", () => {
 				chunk("IDAT", new Uint8Array(packed)),
 				chunk("IEND", new Uint8Array()),
 			]).arrayBuffer();
-			const exact = await engine.optimize(picture.slice(0), "a", { ...recipe, method: "lossless" });
+			const exact = await engine.optimize(picture.slice(0), "a", { ...recipe, detail: "every-pixel" });
 			const smart = await engine.optimize(picture.slice(0), "a", { ...recipe, minSavingPercent: 0 });
 			return [
 				exact.status === "unchanged" && exact.reason,
 				smart.status === "optimized" && smart.technique.includes("every pixel"),
 			];
 		}, recipe);
-		expect(result).toEqual(["unsupported-for-method", false]);
+		expect(result).toEqual(["unsupported", false]);
 	});
 });

@@ -177,7 +177,7 @@ describe("what was stored, and for whom", () => {
 			const canvas = new OffscreenCanvas(90, 60);
 			canvas.getContext("2d")!.fillRect(9, 9, 40, 30);
 			const file = await v.createBinary("again.png", await (await canvas.convertToBlob()).arrayBuffer());
-			const recipe = { ...settings.recipe, method: "convert", format: "webp" } as const;
+			const recipe = { ...settings.recipe, type: "webp", detail: "number" } as const;
 			const { runId } = await actions.optimize([file], recipe).done;
 			const converted = !!v.getFileByPath("again.webp");
 			await history.restore(runId!);
