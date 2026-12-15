@@ -1,0 +1,207 @@
+/// <reference types="@jsquash/avif/emscripten-types" />
+import makeAvif from "@jsquash/avif/codec/enc/avif_enc.js";
+import avifBinary from "@jsquash/avif/codec/enc/avif_enc.wasm";
+import { defaultOptions as avifOptions } from "@jsquash/avif/meta.js";
+import makeWebp from "@jsquash/webp/codec/enc/webp_enc.js";
+import webpBinary from "@jsquash/webp/codec/enc/webp_enc.wasm";
+import { defaultOptions as webpOptions } from "@jsquash/webp/meta.js";
+import makeHeif from "libheif-js/libheif-wasm/libheif.js";
+import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
+import { orient, readTiff } from "./tiff";
+import type { OutputFormat } from "../contracts";
+import { dimensions, type Bytes, type Render } from "./protocol";
+import { requireValid, png } from "./binary";
+import { orientation, type Header } from "./container";
+
+async function inflate(binary: Uint8Array) {
+	const stream = new Blob([binary as Bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+	return new Response(stream).arrayBuffer();
+}
+let avif: Awaited<ReturnType<typeof makeAvif>>, webp: Awaited<ReturnType<typeof makeWebp>>;
+interface HeifImage {
+	is_primary(): boolean;
+	get_width(): number;
+	get_height(): number;
+	display(image: ImageData, callback: (output: ImageData | null) => void): void;
+	free(): void;
+}
+let decoder: { decode(b: Bytes): HeifImage[] };
+async function heic(b: Bytes, mobile: boolean) {
+	if (!decoder) {
+		const lib = makeHeif({ wasmBinary: await inflate(heifBinary) }) as ReturnType<typeof makeHeif> & {
+			HeifDecoder: new () => typeof decoder;
+		};
+		decoder = new lib.HeifDecoder();
+	}
+	const images = decoder.decode(b);
+	try {
+		const image = images.find((i) => i.is_primary()) ?? images[0];
+		requireValid(image);
+		const w = image.get_width(),
+			h = image.get_height();
+		dimensions(w, h, mobile);
+		const pixels = await new Promise<ImageData | null>((resolve) => image.display(new ImageData(w, h), resolve));
+		requireValid(pixels);
+		return pixels;
+	} finally {
+		for (const i of images) i.free();
+	}
+}
+
+let resume: ((result: ImageData | Blob) => void) | undefined;
+function request<T extends ImageData | Blob>(render: Render) {
+	return new Promise<T>((resolve) => {
+		resume = resolve as typeof resume;
+		self.postMessage({ render });
+	});
+}
+export function rendered(result: ImageData | Blob) {
+	resume?.(result);
+	resume = undefined;
+}
+
+function canvas(w: number, h: number, colorSpace: PredefinedColorSpace = "srgb") {
+	const ctx = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true, colorSpace });
+	if (!ctx) throw new Error("This device cannot draw the picture.");
+	return ctx;
+}
+export function draw(
+	source: CanvasImageSource,
+	width: number,
+	height: number,
+	colorSpace: PredefinedColorSpace = "srgb",
+) {
+	const ctx = canvas(width, height, colorSpace);
+	ctx.drawImage(source, 0, 0);
+	return ctx.getImageData(0, 0, width, height, { colorSpace });
+}
+export function rasterSVG(text: string, width: number, height: number) {
+	return request<ImageData>({ op: "read", blob: new Blob([text], { type: "image/svg+xml" }), width, height });
+}
+export async function decode(
+	b: Bytes,
+	h: Header,
+	mobile: boolean,
+	colorSpace: PredefinedColorSpace = h.profile ? "display-p3" : "srgb",
+) {
+	// Normalize orientation ourselves so WebViews that ignore PNG or WebP EXIF
+	// and browsers which already rotate the same format produce identical pixels.
+	const rotation = h.exif ? orientation(h.exif) : 1;
+	if (rotation !== 1 && h.exif && ["jpeg", "webp", "png"].includes(h.kind)) {
+		const copy = b.slice();
+		const offset = h.exif.byteOffset - b.byteOffset;
+		const tag = copy.subarray(offset, offset + h.exif.length);
+		orientation(tag, true);
+		if (h.kind === "png") copy.set(png("eXIf", tag), offset - 8);
+		return orient(await read(copy, h, mobile, colorSpace), rotation);
+	}
+	const image = await read(b, h, mobile, colorSpace);
+	return h.kind === "heic" && !h.transformed ? orient(image, rotation) : image;
+}
+async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: PredefinedColorSpace) {
+	if (h.kind === "tiff") return readTiff(b, h, mobile);
+	dimensions(h.width, h.height, mobile);
+	if (h.kind === "heic") return heic(b, mobile);
+
+	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
+	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
+		return request<ImageData>({ op: "read", blob, colorSpace });
+	const bitmap = await createImageBitmap(blob);
+	try {
+		dimensions(bitmap.width, bitmap.height, mobile);
+		return draw(bitmap, bitmap.width, bitmap.height, colorSpace);
+	} finally {
+		bitmap.close();
+	}
+}
+export function scaledSize(pixels: Pick<ImageData, "width" | "height">, edge: number | null) {
+	const longest = Math.max(pixels.width, pixels.height);
+	if (edge === null || longest <= edge) return { width: pixels.width, height: pixels.height };
+	requireValid(Number.isSafeInteger(edge) && edge > 0);
+	const width = Math.max(1, Math.round((pixels.width * edge) / longest)),
+		height = Math.max(1, Math.round((pixels.height * edge) / longest));
+	return { width, height };
+}
+export async function scale(pixels: ImageData, edge: number | null) {
+	const { width, height } = scaledSize(pixels, edge);
+	if (width === pixels.width && height === pixels.height) return pixels;
+	if (typeof OffscreenCanvas === "undefined") return request<ImageData>({ op: "scale", pixels, width, height });
+	const src = canvas(pixels.width, pixels.height, pixels.colorSpace),
+		dst = canvas(width, height, pixels.colorSpace);
+	src.putImageData(pixels, 0, 0);
+	dst.imageSmoothingQuality = "high";
+	dst.drawImage(src.canvas, 0, 0, width, height);
+	return dst.getImageData(0, 0, width, height, { colorSpace: pixels.colorSpace });
+}
+export function matte(pixels: ImageData, hex: string) {
+	const out = new ImageData(pixels.width, pixels.height, { colorSpace: pixels.colorSpace });
+	const rgb = parseInt(hex.slice(1).replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3"), 16);
+	for (let i = 0; i < pixels.data.length; i += 4) {
+		const a = pixels.data[i + 3]! / 255;
+		for (let c = 0; c < 3; c++) out.data[i + c] = a * pixels.data[i + c]! + (1 - a) * ((rgb >> (16 - 8 * c)) & 255);
+		out.data[i + 3] = 255;
+	}
+	return out;
+}
+export async function encode(
+	pixels: ImageData,
+	format: OutputFormat,
+	quality: number,
+	lossless = false,
+): Promise<Bytes> {
+	const { data, width, height } = pixels;
+	const q = Math.max(1, Math.min(100, quality));
+	if (format === "avif") {
+		if (!avif) {
+			const options = { noInitialRun: true, wasmBinary: await inflate(avifBinary) };
+			avif = await makeAvif(options);
+		}
+		const result = avif.encode(data, width, height, {
+			...avifOptions,
+			quality: q,
+			qualityAlpha: 100,
+			speed: 9,
+			subsample: 3,
+		});
+		requireValid(result);
+		const bytes = result.slice();
+		if (pixels.colorSpace === "display-p3") {
+			// libavif emits a single nclx property with unspecified primaries. Tag these
+			// Display P3 samples with D65 primaries and the sRGB transfer function.
+			const at = new TextDecoder("latin1").decode(bytes.subarray(0, 4096)).indexOf("colrnclx");
+			requireValid(at >= 0);
+			bytes.set([0, 12, 0, 13], at + 8);
+		}
+		return bytes;
+	}
+	if (format === "webp" && lossless && pixels.colorSpace !== "display-p3") {
+		if (!webp) {
+			const options = { noInitialRun: true, wasmBinary: await inflate(webpBinary) };
+			webp = await makeWebp(options);
+		}
+		const result = webp.encode(data, width, height, {
+			...webpOptions,
+			quality: 55,
+			method: width * height > 250000 ? 1 : 3,
+			lossless: 1,
+			exact: 1,
+		});
+		requireValid(result);
+		return result.slice();
+	}
+	const type = "image/" + format;
+	let blob: Blob;
+	if (typeof OffscreenCanvas === "undefined")
+		blob = await request<Blob>({ op: "write", pixels, type, quality: q / 100 });
+	else {
+		const ctx = canvas(width, height, pixels.colorSpace);
+		ctx.putImageData(pixels, 0, 0);
+		blob = await ctx.canvas.convertToBlob({ type, quality: q / 100 });
+	}
+	if (blob.type !== type) {
+		if (format === "webp" && !lossless && pixels.colorSpace !== "display-p3")
+			return encode(pixels, format, q, true);
+		throw new Error("This device cannot save that kind of picture.");
+	}
+	return new Uint8Array(await blob.arrayBuffer());
+}

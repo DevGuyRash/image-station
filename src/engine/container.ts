@@ -1,0 +1,242 @@
+import { readItems } from "./bmff";
+import type { OutputFormat, PictureKind } from "../contracts";
+import type { Bytes } from "./protocol";
+import { ascii, string, join, numberBytes, requireValid, png, riff, webp } from "./binary";
+const xmpKey = "XML:com.adobe.xmp\0";
+const jpegKey = "http://ns.adobe.com/xap/1.0/\0";
+export interface Header {
+	kind: PictureKind;
+	width: number;
+	height: number;
+	animated: boolean;
+	transformed?: boolean;
+	profile?: boolean;
+	camera?: boolean;
+	exif?: Bytes;
+	xmp?: Bytes;
+	compressedXMP?: boolean;
+	delays?: number[];
+	loops?: number;
+}
+export function orientation(data: Bytes, reset = false) {
+	const v = new DataView(data.buffer, data.byteOffset, data.length),
+		le = data[0] === 73;
+	if (data.length < 8) return 1;
+	const start = v.getUint32(4, le);
+	if (start + 2 > data.length) return 1;
+	const count = v.getUint16(start, le);
+	for (let i = start + 2; i + 12 <= data.length && i < start + 2 + count * 12; i += 12) {
+		if (v.getUint16(i, le) === 274 && v.getUint16(i + 2, le) === 3 && v.getUint32(i + 4, le) === 1) {
+			const value = v.getUint16(i + 8, le);
+			if (reset) v.setUint16(i + 8, 1, le);
+			return value;
+		}
+	}
+	return 1;
+}
+export function resetOrientation(data: Bytes) {
+	const copy = data.slice();
+	orientation(copy, true);
+	return copy;
+}
+
+function gif(b: Bytes, v: DataView, h: Header) {
+	h.width = v.getUint16(6, true);
+	h.height = v.getUint16(8, true);
+	const table = (i: number) => (b[i]! & 128 ? 6 << (b[i]! & 7) : 0);
+	let i = 13 + table(10),
+		delay = 0;
+	h.delays = [];
+	h.loops = 1;
+	while (i < b.length && b[i] !== 59) {
+		const marker = b[i++];
+		if (marker === 44) {
+			requireValid(
+				v.getUint16(i, true) + v.getUint16(i + 4, true) <= h.width &&
+					v.getUint16(i + 2, true) + v.getUint16(i + 6, true) <= h.height,
+			);
+			i += 10 + table(i + 8);
+			h.delays.push(delay);
+			delay = 0;
+		} else {
+			requireValid(marker === 33);
+			const ext = b[i++];
+			if (ext === 249) delay = v.getUint16(i + 2, true) * 10;
+			if (ext === 255 && ["NETSCAPE2.0", "ANIMEXTS1.0"].includes(string(b, i + 1, 11))) {
+				const repeats = v.getUint16(i + 14, true);
+				h.loops = repeats ? repeats + 1 : 0;
+			}
+		}
+		while (b[i]) i += 1 + b[i]!;
+		i++;
+	}
+	requireValid(b[i] === 59 && h.delays.length);
+	h.animated = h.delays.length > 1;
+}
+
+export function header(b: Bytes): Header {
+	const v = new DataView(b.buffer, b.byteOffset, b.length);
+	const s = (i: number, n: number) => string(b, i, n);
+	const h: Header = { kind: "png", width: 0, height: 0, animated: false };
+	if (s(1, 3) === "PNG") {
+		h.width = v.getUint32(16);
+		h.height = v.getUint32(20);
+		let i = 8;
+		for (; i + 12 <= b.length;) {
+			const n = v.getUint32(i),
+				id = s(i + 4, 4),
+				data = b.subarray(i + 8, i + 8 + n);
+			requireValid(i + 12 + n <= b.length);
+			if (id === "iCCP" || id === "cICP") h.profile = true;
+			if (id === "acTL") h.animated = true;
+			if (id === "eXIf") h.exif = data;
+			if (id === "iTXt" && string(data, 0, xmpKey.length) === xmpKey) {
+				let start = xmpKey.length + 2;
+				for (let j = 0; j < 2; j++) {
+					start = data.indexOf(0, start) + 1;
+					requireValid(start);
+				}
+				h.xmp = data.subarray(start);
+				h.compressedXMP = !!data[xmpKey.length];
+			}
+			if (id === "IEND") break;
+			i += 12 + n;
+		}
+		requireValid(i + 12 <= b.length);
+	} else if (v.getUint16(0) === 0xffd8) {
+		h.kind = "jpeg";
+		let i = 2;
+		while (i < b.length && b[i] === 255) {
+			while (b[i] === 255) i++;
+			const marker = b[i++]!;
+			if (marker === 218) break;
+			const length = v.getUint16(i);
+			requireValid(length >= 2 && i + length <= b.length);
+			if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker)) {
+				h.height = v.getUint16(i + 3);
+				h.width = v.getUint16(i + 5);
+			}
+			if (marker === 226 && s(i + 2, 12) === "ICC_PROFILE\0") h.profile = true;
+			if (marker === 225) {
+				if (s(i + 2, 6) === "Exif\0\0") h.exif = b.subarray(i + 8, i + length);
+				if (s(i + 2, jpegKey.length) === jpegKey) h.xmp = b.subarray(i + 2 + jpegKey.length, i + length);
+			}
+			i += length;
+		}
+		while (i < b.length - 1 && (b[i] !== 255 || b[i + 1] !== 217)) i++;
+		requireValid(i < b.length - 1 && h.width);
+	} else if (s(0, 4) === "RIFF" && s(8, 4) === "WEBP") {
+		h.kind = "webp";
+		requireValid(v.getUint32(4, true) + 8 <= b.length);
+		for (let i = 12; i + 8 <= b.length;) {
+			const id = s(i, 4),
+				n = v.getUint32(i + 4, true),
+				data = b.subarray(i + 8, i + 8 + n);
+			requireValid(n === data.length);
+			if (id === "VP8X") {
+				h.animated = !!(data[0]! & 2);
+				h.width = 1 + (v.getUint32(i + 12, true) & 0xffffff);
+				h.height = 1 + (v.getUint32(i + 14, true) >>> 8);
+			}
+			if (id === "VP8 ") {
+				h.width = v.getUint16(i + 14, true) & 16383;
+				h.height = v.getUint16(i + 16, true) & 16383;
+			}
+			if (id === "VP8L") {
+				const bits = v.getUint32(i + 9, true);
+				h.width = 1 + (bits & 16383);
+				h.height = 1 + ((bits >>> 14) & 16383);
+			}
+			if (id === "ICCP") h.profile = true;
+			if (id === "ANIM" || id === "ANMF") h.animated = true;
+			if (id === "EXIF") h.exif = string(data, 0, 6) === "Exif\0\0" ? data.subarray(6) : data;
+			if (id === "XMP ") h.xmp = data;
+			i += 8 + n + (n % 2);
+		}
+	} else if (s(0, 3) === "GIF") {
+		h.kind = "gif";
+		gif(b, v, h);
+	} else if (s(0, 2) === "BM") {
+		h.kind = "bmp";
+		h.width = v.getInt32(18, true);
+		h.height = Math.abs(v.getInt32(22, true));
+		requireValid(v.getUint32(2, true) <= b.length);
+	} else if (v.getUint32(0) === 256) {
+		h.kind = "ico";
+		h.width = b[6] || 256;
+		h.height = b[7] || 256;
+	} else if (s(0, 4) === "II*\0" || s(0, 4) === "MM\0*") h.kind = "tiff";
+	else if (s(4, 4) === "ftyp") {
+		const brands = s(8, Math.min(128, v.getUint32(0) - 8));
+		h.kind = /avif|avis/.test(brands) ? "avif" : "heic";
+		h.animated = /avis|msf1|hevc|hevx/.test(brands);
+		for (let i = 0; i + 8 <= b.length;) {
+			const size = v.getUint32(i);
+			requireValid(size >= 8 && i + size <= b.length);
+			if (s(i + 4, 4) === "moov") h.animated = true;
+			if (s(i + 4, 4) === "meta") {
+				readItems(b, h, i + 12, i + size);
+			}
+			i += size;
+		}
+	} else if (/<svg[\s>]/i.test(new TextDecoder().decode(b.subarray(0, 65536)))) h.kind = "svg";
+	else throw new Error("This file is not a recognized picture. Try a different file.");
+	return h;
+}
+
+export async function unpackXMP(h: Header) {
+	if (!h.compressedXMP || !h.xmp) return;
+	const reader = new Blob([h.xmp]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+	const parts: Bytes[] = [];
+	let length = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			length += value.length;
+			requireValid(length <= 4 * 1024 * 1024);
+			parts.push(value);
+		}
+		h.xmp = join(...parts);
+		h.compressedXMP = false;
+	} finally {
+		await reader.cancel();
+	}
+}
+
+export function metadata(b: Bytes, kind: OutputFormat, h: Header, width: number, height: number, alpha: boolean) {
+	if (!h.exif && !h.xmp) return b;
+	const exif = h.exif ? resetOrientation(h.exif) : null;
+	const xmp = h.xmp
+		? ascii(new TextDecoder().decode(h.xmp).replace(/(tiff:Orientation(?:\s*=\s*["']|>))\d/g, "$11"))
+		: null;
+	const parts: Bytes[] = [];
+	if (kind === "png") {
+		if (exif) parts.push(png("eXIf", exif));
+		if (xmp) parts.push(png("iTXt", join(ascii(xmpKey), new Uint8Array(4), xmp)));
+		return join(b.subarray(0, 33), ...parts, b.subarray(33));
+	}
+	if (kind === "jpeg") {
+		function app(key: string, data: Bytes) {
+			const n = key.length + data.length + 2;
+			if (n > 65535) throw new Error("The camera details are too large for JPEG. Try PNG or WebP.");
+			parts.push(new Uint8Array([255, 225]), numberBytes(n, 2, false), ascii(key), data);
+		}
+		if (exif) app("Exif\0\0", exif);
+		if (xmp) app(jpegKey, xmp);
+		return join(b.subarray(0, 2), ...parts, b.subarray(2));
+	}
+	if (kind === "avif") return b;
+	if (exif) parts.push(riff("EXIF", exif));
+	if (xmp) parts.push(riff("XMP ", xmp));
+	const flags = (exif ? 8 : 0) | (xmp ? 4 : 0);
+	if (string(b, 12, 4) === "VP8X") {
+		b[20] = b[20]! | flags;
+		return webp(join(b.subarray(12), ...parts));
+	}
+	const extended = riff(
+		"VP8X",
+		join(numberBytes(flags | (alpha ? 16 : 0), 4), numberBytes(width - 1, 3), numberBytes(height - 1, 3)),
+	);
+	return webp(join(extended, b.subarray(12), ...parts));
+}
