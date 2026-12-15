@@ -10,27 +10,28 @@ import type { TFile } from "obsidian";
 export type OutputFormat = "webp" | "avif" | "jpeg" | "png";
 export type PictureKind = OutputFormat | "gif" | "svg" | "bmp" | "ico" | "tiff" | "heic";
 
-/**
- * smart:     try several encoders and keep the smallest result that still looks the same (the default)
- * same-type: shrink without changing the file type, so no link has to change
- * lossless:  smaller file, every pixel identical
- * convert:   the chosen format at the chosen quality, kept even when it is larger
- */
-export type Method = "smart" | "same-type" | "lossless" | "convert";
-
 /** How far lossy compression may go before the visual check rejects it. */
 export type Fidelity = "highest" | "balanced" | "smallest";
 
+/**
+ * every-pixel: nothing may change, so JPEG and AVIF cannot offer it
+ * a fidelity:  as small as possible while it still passes the visual check
+ * number:      exactly `quality`, with no check; only for one chosen lossy type
+ */
+export type Detail = "every-pixel" | Fidelity | "number";
+
 export interface Recipe {
-	method: Method;
-	/** Used by `convert` only. */
-	format: OutputFormat;
-	/** 1 to 100. Used by `convert` only; ignored for PNG. */
+	/**
+	 * smart: try several types and keep the smallest result (the default)
+	 * keep:  stay the type it is, so no link has to change
+	 * a type: become that type, even when that makes the file larger
+	 */
+	type: "smart" | "keep" | OutputFormat;
+	detail: Detail;
+	/** 1 to 100. Used by the `number` detail only. */
 	quality: number;
-	/** Used by `convert` only: turns SVG drawings into the format too. Otherwise they are left as they are. */
+	/** Used with a chosen type only: turns SVG drawings into it too. Otherwise they are left as they are. */
 	drawings: boolean;
-	/** Used by `smart` and `same-type`. */
-	fidelity: Fidelity;
 	/** Longest side in pixels; larger pictures are scaled down. Null keeps every pixel. Never applies to SVG. */
 	maxEdge: number | null;
 	/**
@@ -40,7 +41,7 @@ export interface Recipe {
 	keepMetadata: boolean;
 	/** CSS hex colour placed behind transparent areas when the output is JPEG. */
 	matte: string;
-	/** Except for `convert`, a result saving less than this percentage leaves the original alone. */
+	/** Unless the type changes to a chosen one, a result saving less than this percentage leaves the original alone. */
 	minSavingPercent: number;
 }
 
@@ -56,13 +57,13 @@ export interface PictureInfo {
 	hasMetadata: boolean;
 }
 
-export type UnchangedReason = "already-small" | "animation" | "drawing" | "editable" | "unsupported-for-method";
+export type UnchangedReason = "already-small" | "animation" | "drawing" | "editable" | "unsupported";
 
 export type OptimizeOutcome =
 	| {
 			status: "optimized";
 			bytes: Uint8Array<ArrayBuffer>;
-			/** Type of `bytes`. SVG stays SVG unless `convert` asked for a raster. */
+			/** Type of `bytes`. SVG stays SVG unless `drawings` asked for a picture. */
 			kind: PictureKind;
 			/** File extension without the dot. */
 			extension: string;
@@ -244,11 +245,23 @@ export interface RenamePlanItem {
 	newPath: string;
 }
 
+/** One recipe for all, or a way to look up each picture's own. Read once, when the work is handed over. */
+export type RecipeFor<T> = Recipe | ((picture: T) => Recipe);
+
+/** What optimizing would do. `detail` is a plain sentence saying why nothing would change. */
+export type Trial = Extract<OptimizeOutcome, { status: "optimized" }> | { status: "unchanged"; detail: string };
+
 /** Every operation that changes the vault. Each one records a run that History can put back. */
 export interface PictureActions {
-	optimize(files: TFile[], recipe: Recipe): Job;
+	/** Optimizes one picture without saving anything, exactly as `optimize` or `add` would. */
+	tryOut(picture: TFile | IncomingPicture, recipe: Recipe, options?: EngineCallOptions): Promise<Trial>;
+	optimize(files: TFile[], recipe: RecipeFor<TFile>): Job;
 	/** Saves new pictures, optimized, into `folder`, or where Obsidian puts attachments of `sourcePath` when null. Items keep the order given. */
-	add(pictures: IncomingPicture[], recipe: Recipe | null, where: { folder: string | null; sourcePath: string }): Job;
+	add(
+		pictures: IncomingPicture[],
+		recipe: RecipeFor<IncomingPicture> | null,
+		where: { folder: string | null; sourcePath: string },
+	): Job;
 	/**
 	 * Writes edited bytes. `extension` may differ from the file's; `asCopy` leaves the original in place. Without
 	 * `asCopy` it refuses when the picture no longer holds `opened`, the bytes the edit started from.
@@ -334,7 +347,7 @@ export interface Display {
 	findPicture(target: EventTarget | null): PictureLink | null;
 	/** Rewrites the size in the link that produced this element. Null removes it. Keeps captions. */
 	setLinkSize(link: PictureLink, size: PictureSize | null): Promise<void>;
-	/** Shows a size without saving it; null ends the preview. */
+	/** Shows a size without saving it; null ends the preview. What it leaves out stays as the note or folder has it. */
 	preview(element: HTMLElement, size: PictureSize | null): void;
 	dispose(): void;
 }

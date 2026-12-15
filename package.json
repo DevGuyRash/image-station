@@ -1,6 +1,6 @@
 {
 	"name": "image-station",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Shrink, convert, resize, edit and organize the pictures in an Obsidian vault.",
 	"type": "module",
 	"private": true,

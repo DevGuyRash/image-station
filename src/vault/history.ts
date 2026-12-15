@@ -1,3 +1,4 @@
+import { readRecipe } from "../recipe";
 import { Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Notice, type Plugin, TFile, type WorkspaceLeaf } from "obsidian";
@@ -349,7 +350,7 @@ export class Ledger implements History {
 		for (const run of this.records) {
 			if (run.undoOf) continue;
 			const item = run.items.find((i) => i.currentPath === path && i.after === digest && !i.restored);
-			if (item?.recipe) return item.recipe;
+			if (item?.recipe) return readRecipe(item.recipe);
 			if (item && run.action === "rename") path = item.originalPath;
 		}
 	}

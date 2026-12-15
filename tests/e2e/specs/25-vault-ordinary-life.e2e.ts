@@ -36,7 +36,7 @@ describe("undo after folders moved on", () => {
 		await browser.executeObsidian(async ({ app }) => {
 			const { actions, settings } = (app as Host).plugins.plugins["image-station"];
 			const file = app.vault.getFileByPath("course/week/a.png")!;
-			await actions.optimize([file], { ...settings.recipe, method: "convert", format: "webp" }).done;
+			await actions.optimize([file], { ...settings.recipe, type: "webp", detail: "number" }).done;
 		});
 		await rename("course", "lesson");
 		expect(await undo()).toEqual({ restored: 1, skipped: [] });
@@ -155,7 +155,7 @@ describe("closing Obsidian halfway", () => {
 				state.halted = true;
 				return new Promise(() => {});
 			};
-			void actions.optimize(files, { ...settings.recipe, method: "same-type", minSavingPercent: 0 });
+			void actions.optimize(files, { ...settings.recipe, type: "keep", minSavingPercent: 0 });
 		}, folder);
 		await browser.waitUntil(() => browser.execute(() => (window as unknown as { halted?: boolean }).halted));
 		if (damage)
@@ -260,7 +260,7 @@ describe("what stays on screen", () => {
 		await browser.executeObsidian(async ({ app }) => {
 			const { actions, settings } = (app as Host).plugins.plugins["image-station"];
 			const file = app.vault.getFileByPath("shown.png")!;
-			await actions.optimize([file], { ...settings.recipe, method: "convert", format: "webp" }).done;
+			await actions.optimize([file], { ...settings.recipe, type: "webp", detail: "number" }).done;
 		});
 		expect((await open()).active).toBe("shown.webp");
 		await undo();

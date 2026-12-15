@@ -1,6 +1,7 @@
 import { debounce, Modal, Notice, Setting, type TFile } from "obsidian";
 import type { RenamePlanItem } from "../contracts";
 import type ImageStation from "../main";
+import { tip } from "./controls";
 import { countPictures, errorText } from "./format";
 import { fileName } from "./history-tab";
 
@@ -55,13 +56,13 @@ export class RenameModal extends Modal {
 			text.inputEl.addEventListener("keydown", (event) => event.key === "Enter" && void this.apply());
 			const chips = contentEl.createDiv({ cls: "ims-chips" });
 			for (const option of PATTERNS) {
-				chips
-					.createEl("button", { text: option.name, attr: { title: option.pattern } })
-					.addEventListener("click", () => {
-						pattern = option.pattern;
-						text.setValue(pattern);
-						void refresh();
-					});
+				const chip = chips.createEl("button", { text: option.name });
+				tip(chip, `Fills in ${option.pattern}`);
+				chip.addEventListener("click", () => {
+					pattern = option.pattern;
+					text.setValue(pattern);
+					void refresh();
+				});
 			}
 		});
 		contentEl.createDiv({

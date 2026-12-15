@@ -102,13 +102,15 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 		if (source === "rule") explanation.rule = winner ? dimensions : alignment;
 		const preview = previews.get(media);
 		const native = width > 0 && (!link.height || height > 0);
-		const applied = preview ? { align, ...preview } : native ? (align ? { align } : {}) : size;
+		const sized = preview && hasDimensions(preview);
+		const own = native ? (align ? { align } : {}) : size;
+		const applied = sized ? { align, ...preview } : preview?.align ? { ...own, align: preview.align } : own;
 		return {
 			file,
 			explanation,
 			applied,
 			caption,
-			fit: !preview && winner?.source === "rule" ? (dimensions?.fit ?? "exact") : ("exact" as const),
+			fit: !sized && winner?.source === "rule" ? (dimensions?.fit ?? "exact") : ("exact" as const),
 		};
 	}
 	function update(media: HTMLElement) {

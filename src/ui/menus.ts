@@ -1,6 +1,7 @@
 import { Menu, Notice, TFile, TFolder, type TAbstractFile } from "obsidian";
 import type { OutputFormat, PictureLink, Recipe } from "../contracts";
 import type ImageStation from "../main";
+import { tidy } from "../recipe";
 import { openEditor } from "./editor-modal";
 import { countPictures } from "./format";
 import { SizePopover } from "./size-popover";
@@ -153,6 +154,6 @@ export class PictureMenus {
 	}
 
 	private conversion(format: OutputFormat): Recipe {
-		return { ...this.plugin.settings.recipe, method: "convert", format };
+		return tidy({ ...this.plugin.settings.recipe, type: format });
 	}
 }

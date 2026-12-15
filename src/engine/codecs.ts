@@ -106,7 +106,8 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
 	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
 		return request<ImageData>({ op: "read", blob, colorSpace });
-	const bitmap = await createImageBitmap(blob);
+	// Each decoder blends half-clear pixels with its own rounding, so equal pictures would differ. Canvas does it alike.
+	const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none" });
 	try {
 		dimensions(bitmap.width, bitmap.height, mobile);
 		return draw(bitmap, bitmap.width, bitmap.height, colorSpace);

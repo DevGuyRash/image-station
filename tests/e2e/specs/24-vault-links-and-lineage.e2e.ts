@@ -177,12 +177,75 @@ describe("what was stored, and for whom", () => {
 			const canvas = new OffscreenCanvas(90, 60);
 			canvas.getContext("2d")!.fillRect(9, 9, 40, 30);
 			const file = await v.createBinary("again.png", await (await canvas.convertToBlob()).arrayBuffer());
-			const recipe = { ...settings.recipe, method: "convert", format: "webp" } as const;
+			const recipe = { ...settings.recipe, type: "webp", detail: "number" } as const;
 			const { runId } = await actions.optimize([file], recipe).done;
 			const converted = !!v.getFileByPath("again.webp");
 			await history.restore(runId!);
 			return [converted, !!v.getFileByPath("again.png"), await v.adapter.exists(".trash/again.webp")];
 		});
 		expect(result).toEqual([true, true, false]);
+	});
+
+	it("goes on from the settings and history of version 0.1.0", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const manager = (app as Host).plugins,
+				v = app.vault,
+				old = { ...manager.plugins["image-station"] }.settings;
+			const canvas = new OffscreenCanvas(400, 300),
+				context = canvas.getContext("2d")!;
+			for (let i = 0; i < 200; i++) {
+				context.fillStyle = `hsl(${i * 37} 60% 50%)`;
+				context.fillRect((i * 53) % 400, (i * 91) % 300, 60, 40);
+			}
+			const original = await (await canvas.convertToBlob()).arrayBuffer();
+			const file = await v.createBinary("upgrade.png", original.slice(0));
+			const { runId } = await manager.plugins["image-station"].actions.optimize([file], {
+				...old.recipe,
+				type: "webp",
+				detail: "number",
+			}).done;
+			const recipe = {
+				method: "convert",
+				format: "webp",
+				quality: 82,
+				fidelity: "balanced",
+				drawings: false,
+				maxEdge: null,
+				keepMetadata: false,
+				matte: "#ffffff",
+				minSavingPercent: 5,
+			};
+			const rewrite = async (path: string, change: (data: Record<string, unknown>) => void) => {
+				const data = JSON.parse(await v.adapter.read(path)) as Record<string, unknown>;
+				change(data);
+				await v.adapter.write(path, JSON.stringify(data));
+			};
+			await manager.plugins["image-station"].saveSettings();
+			await manager.disablePlugin("image-station");
+			await rewrite(`.image-station/${runId}.json`, (run) => {
+				for (const item of run.items as { recipe?: unknown }[]) item.recipe = recipe;
+			});
+			const settings = `${v.configDir}/plugins/image-station/data.json`;
+			await rewrite(settings, (data) => (data.recipe = { ...recipe, method: "same-type", fidelity: "highest" }));
+			await manager.enablePlugin("image-station");
+			const plugin = manager.plugins["image-station"];
+			const loaded = { ...plugin.settings.recipe };
+			const webp = v.getFileByPath("upgrade.webp")!;
+			const again = await plugin.actions.tryOut(webp, { ...loaded, type: "webp", detail: "number", quality: 90 });
+			await plugin.history.restore(runId!);
+			const back = new Uint8Array(await v.readBinary(v.getFileByPath("upgrade.png")!));
+			plugin.settings.recipe = old.recipe;
+			await plugin.saveSettings();
+			return {
+				loaded: [loaded.type, loaded.detail],
+				again: again.status === "unchanged" && again.detail,
+				same: back.every((value, index) => value === new Uint8Array(original)[index]),
+			};
+		});
+		expect(result).toEqual({
+			loaded: ["keep", "highest"],
+			again: "Already optimized. These settings would not compress it further.",
+			same: true,
+		});
 	});
 });

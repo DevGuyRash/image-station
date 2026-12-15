@@ -1,4 +1,5 @@
 import { setIcon } from "obsidian";
+import { changeOf, tip } from "./controls";
 import { formatBytes } from "./format";
 
 export interface StageSide {
@@ -53,9 +54,9 @@ export class CompareStage {
 		const tools = this.element.createDiv({ cls: "ims-stage-tools" });
 		this.button(tools, "minus", "Zoom out", () => this.zoomBy(1 / 1.5));
 		this.zoomLabel = tools.createEl("button", {
-			cls: "ims-stage-zoom",
-			attr: { "aria-label": "Switch between fitting and full size" },
+			cls: "clickable-icon ims-stage-zoom",
 		});
+		tip(this.zoomLabel, "Switch between fitting and full size", "");
 		this.zoomLabel.addEventListener("click", () => (this.fitted ? this.actualSize() : this.fit()));
 		this.button(tools, "plus", "Zoom in", () => this.zoomBy(1.5));
 
@@ -92,6 +93,7 @@ export class CompareStage {
 		this.element.toggleClass("has-after", after !== null);
 		this.beforeTag.setText(`${before.label}, ${formatBytes(before.bytes)}`);
 		this.afterTag.setText(after ? `${after.label}, ${formatBytes(after.bytes)}` : "");
+		this.afterTag.setAttribute("data-change", after ? changeOf(before.bytes, after.bytes) : "same");
 		this.setMessage("");
 	}
 

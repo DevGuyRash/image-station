@@ -11,9 +11,14 @@ import type {
 	JobProgress,
 	Job,
 	IncomingPicture,
+	OptimizeOutcome,
 	RunAction,
+	EngineCallOptions,
+	RecipeFor,
+	Trial,
 } from "../contracts";
 import { unsupportedLink, type Change } from "./changes";
+import { covers } from "../recipe";
 import { whyUnchanged } from "../words";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
@@ -24,20 +29,6 @@ export interface VaultServices {
 	library: Library;
 	history: History;
 	actions: PictureActions;
-}
-
-function covered(previous: Recipe | undefined, next: Recipe) {
-	if (
-		!previous ||
-		previous.method !== next.method ||
-		(previous.keepMetadata && !next.keepMetadata) ||
-		(next.maxEdge ?? Infinity) < (previous.maxEdge ?? Infinity)
-	)
-		return false;
-	if (next.method === "convert")
-		return previous.format === next.format && (next.format === "png" || next.quality >= previous.quality);
-	const order = ["highest", "balanced", "smallest"];
-	return next.method === "lossless" || order.indexOf(next.fidelity) <= order.indexOf(previous.fidelity);
 }
 
 const unsettled = new Set<JobItemStatus>(["waiting", "working", "ready"]);
@@ -177,10 +168,46 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 	// A Blob can leave memory while a large folder waits for its turn to be saved.
 	const stored = (bytes: Uint8Array) => new Blob([bytes.slice()]);
 
+	const choose = <T>(recipe: RecipeFor<T>, picture: T): Recipe => ({
+		...(typeof recipe === "function" ? recipe(picture) : recipe),
+	});
+	const judge = (result: OptimizeOutcome, recipe: Recipe): Trial =>
+		result.status === "optimized" ? result : { status: "unchanged", detail: whyUnchanged(result, recipe) };
+	/** What a recipe makes of a picture in the vault. Nothing is saved. */
+	async function attempt(
+		file: TFile,
+		recipe: Recipe,
+		options?: EngineCallOptions,
+	): Promise<{ digest: string; trial: Trial }> {
+		valid(file);
+		const { path } = file;
+		const data = await vault.readBinary(file);
+		const digest = await hash(data);
+		const previous = history.previous(path, digest);
+		if (previous && covers(previous, recipe)) {
+			const detail = "Already optimized. These settings would not compress it further.";
+			return { digest, trial: { status: "unchanged", detail } };
+		}
+		return { digest, trial: judge(await engine.optimize(data, file.name, recipe, options), recipe) };
+	}
+	/** Until the past is read once, nobody can tell which pictures were already optimized. */
+	let past: Promise<void> | undefined;
+	async function tryOut(picture: TFile | IncomingPicture, recipe: Recipe, options?: EngineCallOptions) {
+		if (!("bytes" in picture)) {
+			past ??= history.exclusive(() => Promise.resolve());
+			await past.catch((error: unknown) => {
+				past = undefined;
+				throw error;
+			});
+			return (await attempt(picture, recipe, options)).trial;
+		}
+		return judge(await engine.optimize(await picture.bytes.arrayBuffer(), picture.name, recipe, options), recipe);
+	}
+
 	let optimizing: Promise<unknown> = Promise.resolve();
-	function optimize(files: TFile[], recipe: Recipe): Job {
-		recipe = { ...recipe };
+	function optimize(files: TFile[], recipe: RecipeFor<TFile>): Job {
 		const unique = [...new Set(files)];
+		const recipes = unique.map((file) => choose(recipe, file));
 		const items: JobItem[] = unique.map((file) => ({
 			path: file.path,
 			status: "waiting",
@@ -193,21 +220,16 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				const item = items[i]!,
 					file = unique[i]!,
 					from = item.path;
-				valid(file);
 				if (file.path !== from) throw new Error("The picture moved while waiting.");
-				const data = await vault.readBinary(file);
-				const digest = await hash(data);
-				const unchanged = (detail: string) => {
+				const recipe = recipes[i]!;
+				const { digest, trial } = await attempt(file, recipe, { signal });
+				if (trial.status === "unchanged") {
 					item.status = "unchanged";
-					item.detail = detail;
+					item.detail = trial.detail;
 					return null;
-				};
-				if (covered(history.previous(from, digest), recipe))
-					return unchanged("Already optimized. These settings would not compress it further.");
-				const result = await engine.optimize(data, file.name, recipe, { signal });
-				if (result.status === "unchanged") return unchanged(whyUnchanged(result, recipe));
-				const bytes = stored(result.bytes),
-					{ extension, technique } = result;
+				}
+				const bytes = stored(trial.bytes),
+					{ extension, technique } = trial;
 				item.sizeAfter = bytes.size;
 				item.detail = technique;
 				return async (reserved) => {
@@ -308,6 +330,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		return { name: replaceExtension(name, kind), bytes: new Blob([bytes]) };
 	}
 	const actions: PictureActions = {
+		tryOut,
 		optimize,
 		async planRename(files, pattern) {
 			const reserved = names(files),
@@ -397,8 +420,9 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				status: "waiting",
 				sizeBefore: bytes.size,
 			}));
+			const recipes = pictures.map((picture) => recipe && choose(recipe, picture));
 			return start("add", items, (i, signal) =>
-				prepareNew(pictures[i]!, recipe, items[i]!, signal, where, i + 1),
+				prepareNew(pictures[i]!, recipes[i]!, items[i]!, signal, where, i + 1),
 			);
 		},
 		saveWebPictures(pictures, recipe) {

@@ -1,10 +1,10 @@
 import { Component, debounce, Menu, Notice, setIcon, type TFile } from "obsidian";
 import type { LibraryPicture, LibraryReport } from "../contracts";
 import type ImageStation from "../main";
+import { actionButton, icon, renderChoice, renderKind, renderPicker, tip, type Choice } from "./controls";
 import { confirm } from "./dialogs";
 import { countNotes, countPictures, errorText, formatBytes } from "./format";
 import { openInNote } from "./navigate";
-import { renderChoice } from "./recipe-panel";
 import { RenameModal } from "./rename-modal";
 import { createThumb } from "./thumb";
 
@@ -20,6 +20,12 @@ const EMPTY: Record<Filter, string> = {
 	missing: "Every picture link leads to a picture.",
 	web: "No note shows a picture straight from the web.",
 };
+
+const ORDERS: Choice<Order>[] = [
+	{ value: "biggest", name: "Biggest first", detail: "Where you can save the most." },
+	{ value: "newest", name: "Newest first", detail: "What you added or changed last." },
+	{ value: "name", name: "By name", detail: "From A to Z." },
+];
 
 /** Every picture in the vault, and the problems worth fixing. */
 export class LibraryTab extends Component {
@@ -63,16 +69,8 @@ export class LibraryTab extends Component {
 			true,
 		);
 		search.addEventListener("input", refind);
-		const sort = tools.createEl("select", { cls: "dropdown", attr: { "aria-label": "Sort pictures" } });
-		for (const [value, text] of [
-			["biggest", "Biggest first"],
-			["newest", "Newest first"],
-			["name", "By name"],
-		] as const) {
-			sort.createEl("option", { value, text });
-		}
-		sort.addEventListener("change", () => {
-			this.order = sort.value as Order;
+		renderPicker(tools, "Sort pictures", ORDERS, this.order, (order) => {
+			this.order = order;
 			this.renderGrid();
 		});
 		this.notice = root.createDiv({ cls: "ims-library-notice", attr: { "aria-live": "polite" } });
@@ -132,18 +130,50 @@ export class LibraryTab extends Component {
 		if (!report) return;
 		const unused = report.pictures.filter(({ uses }) => uses.length === 0).length;
 		const extra = groups?.reduce((sum, group) => sum + group.length - 1, 0);
-		const label = (name: string, count: number | undefined) =>
-			count === undefined ? name : `${name} ${count.toLocaleString()}`;
 		this.filters.empty();
 		renderChoice<Filter>(
 			this.filters,
 			"Which pictures to show",
 			[
-				{ value: "all", name: label("All", report.pictures.length) },
-				{ value: "unused", name: label("Unused", unused) },
-				{ value: "duplicates", name: label("Duplicates", extra) },
-				{ value: "missing", name: label("Missing", report.missing.length) },
-				{ value: "web", name: label("From the web", report.web.length) },
+				{
+					value: "all",
+					name: "All",
+					icon: "images",
+					count: report.pictures.length,
+					detail: "Every picture in the vault, except in folders you left out in the settings.",
+				},
+				{
+					value: "unused",
+					name: "Unused",
+					icon: "unlink",
+					count: unused,
+					tone: unused ? "orange" : undefined,
+					detail: "Pictures no note or canvas shows.",
+				},
+				{
+					value: "duplicates",
+					name: "Duplicates",
+					icon: "copy",
+					count: extra,
+					tone: extra ? "orange" : undefined,
+					detail: "Extra copies of the same file. Keep one and every note points to it.",
+				},
+				{
+					value: "missing",
+					name: "Missing",
+					icon: "image-off",
+					count: report.missing.length,
+					tone: report.missing.length ? "red" : undefined,
+					detail: "Links in your notes that lead to no picture.",
+				},
+				{
+					value: "web",
+					name: "From the web",
+					icon: "globe",
+					count: report.web.length,
+					tone: report.web.length ? "blue" : undefined,
+					detail: "Pictures that load from a website. Save a copy before they vanish.",
+				},
 			],
 			this.filter,
 			(filter) => {
@@ -219,26 +249,33 @@ export class LibraryTab extends Component {
 		const { file, uses } = picture;
 		const tile = parent.createDiv({
 			cls: "ims-tile",
-			attr: { tabindex: "0", role: "button", "aria-label": file.name, "data-path": file.path },
+			attr: { tabindex: "0", role: "button", "data-path": file.path },
 		});
 		tile.toggleClass("is-focused", this.focused === file.path);
 		createThumb(tile, app, engine, file);
+		renderKind(tile, file.extension);
 		const tick = tile.createEl("input", {
 			type: "checkbox",
 			cls: "ims-tile-tick",
-			attr: { "aria-label": `Select ${file.name}` },
 		});
+		tip(
+			tick,
+			"Adds it to the pictures you can change together. Hold Shift to pick a row of them.",
+			`Select ${file.name}`,
+		);
 		tick.checked = this.selected.has(file.path);
 		tile.toggleClass("is-selected", tick.checked);
 		tick.addEventListener("click", (event) => {
 			event.stopPropagation();
 			this.toggle(file.path, tick.checked, event.shiftKey);
 		});
-		tile.createDiv({ cls: "ims-tile-name", text: file.name, attr: { title: file.path } });
-		tile.createDiv({
-			cls: "ims-tile-facts",
-			text: `${formatBytes(file.stat.size)}, ${uses.length ? countNotes(uses.length) : "unused"}`,
-		});
+		tile.createDiv({ cls: "ims-tile-name", text: file.name });
+		const facts = tile.createDiv({ cls: "ims-tile-facts" });
+		facts.createSpan({ text: `${formatBytes(file.stat.size)}, ` });
+		facts.createSpan(
+			uses.length ? { text: countNotes(uses.length) } : { text: "unused", attr: { "data-tone": "orange" } },
+		);
+		tip(tile, `${file.path}\nClick for details. Double-click to see it large.`, file.name);
 		tile.addEventListener("click", (event) => {
 			if (event.ctrlKey || event.metaKey || event.shiftKey)
 				this.toggle(file.path, !this.selected.has(file.path), event.shiftKey);
@@ -320,11 +357,19 @@ export class LibraryTab extends Component {
 				.sort((a, b) => b.uses.length - a.uses.length || a.file.path.length - b.file.path.length);
 			for (const picture of pictures) {
 				const tile = this.renderTile(tiles, picture);
-				tile.createEl("button", { text: "Keep this one" }).addEventListener("click", (event) => {
-					event.stopPropagation();
-					const others = pictures.filter((other) => other !== picture).map(({ file }) => file);
-					void this.act(() => this.plugin.actions.mergeDuplicates(picture.file, others));
-				});
+				const others = pictures.filter((other) => other !== picture).map(({ file }) => file);
+				actionButton(
+					tile,
+					{
+						icon: "check",
+						text: "Keep this one",
+						detail: `Removes ${others.length === 1 ? "the other copy" : "the other copies"}. Every note then shows this file.`,
+					},
+					(event) => {
+						event.stopPropagation();
+						void this.act(() => this.plugin.actions.mergeDuplicates(picture.file, others));
+					},
+				);
 			}
 			this.shown.push(...pictures);
 		}
@@ -342,14 +387,11 @@ export class LibraryTab extends Component {
 		this.grid.addClass("is-list");
 		for (const { file, target } of missing) {
 			const row = this.grid.createDiv({ cls: "ims-problem" });
-			setIcon(row.createDiv({ cls: "ims-thumb is-missing" }), "image-off");
+			setIcon(row.createDiv({ cls: "ims-thumb is-missing", attr: { "data-tone": "red" } }), "image-off");
 			const text = row.createDiv({ cls: "ims-row-body" });
 			text.createDiv({ cls: "ims-row-name", text: target });
 			text.createDiv({ cls: "ims-row-note", text: `in ${file.path}` });
-			row.createEl("button", { text: "Open the note" }).addEventListener(
-				"click",
-				() => void openInNote(this.plugin.app, file, target),
-			);
+			this.openNote(row, () => void openInNote(this.plugin.app, file, target));
 		}
 	}
 
@@ -366,24 +408,36 @@ export class LibraryTab extends Component {
 		this.notice.createSpan({
 			text: "These vanish if the website removes them. Saving a copy downloads each one from its website.",
 		});
-		this.notice
-			.createEl("button", { text: `Save ${countPictures(web.length)}` })
-			.addEventListener("click", () => void this.saveWeb(web));
+		actionButton(
+			this.notice,
+			{
+				icon: "download",
+				text: `Save ${countPictures(web.length)}`,
+				detail: "Downloads them into your vault and points your notes to the copies.",
+			},
+			() => void this.saveWeb(web),
+		);
 		for (const picture of web) {
 			const row = this.grid.createDiv({ cls: "ims-problem" });
-			setIcon(row.createDiv({ cls: "ims-thumb is-missing" }), "globe");
+			setIcon(row.createDiv({ cls: "ims-thumb is-missing", attr: { "data-tone": "blue" } }), "globe");
 			const text = row.createDiv({ cls: "ims-row-body" });
 			text.createDiv({ cls: "ims-row-name", text: picture.url });
 			text.createDiv({ cls: "ims-row-note", text: `in ${picture.file.path}` });
-			row.createEl("button", { text: "Open the note" }).addEventListener(
-				"click",
-				() => void openInNote(this.plugin.app, picture.file, picture.url),
-			);
-			row.createEl("button", { text: "Save a copy" }).addEventListener(
-				"click",
+			this.openNote(row, () => void openInNote(this.plugin.app, picture.file, picture.url));
+			actionButton(
+				row,
+				{
+					icon: "download",
+					text: "Save a copy",
+					detail: "Downloads it into your vault and points the note to the copy.",
+				},
 				() => void this.saveWeb([picture]),
 			);
 		}
+	}
+
+	private openNote(row: HTMLElement, open: () => void): void {
+		actionButton(row, { icon: "file-text", text: "Open the note", detail: "Goes to the link in that note." }, open);
 	}
 
 	private async saveWeb(pictures: LibraryReport["web"]): Promise<void> {
@@ -408,14 +462,13 @@ export class LibraryTab extends Component {
 		if (!picture) return;
 		const { file, uses } = picture;
 		const { app, engine } = this.plugin;
-		const close = this.side.createEl("button", {
-			cls: "clickable-icon ims-side-close",
-			attr: { "aria-label": "Close details" },
-		});
+		const close = this.side.createEl("button", { cls: "clickable-icon ims-side-close" });
 		setIcon(close, "x");
+		tip(close, "Close details", "");
 		close.addEventListener("click", () => this.focus(file.path));
 		const thumb = createThumb(this.side, app, engine, file);
 		thumb.addEventListener("click", () => this.plugin.view(file));
+		tip(thumb, "Click to see it large.", "");
 		this.side.createDiv({ cls: "ims-side-name", text: file.name });
 		const facts = this.side.createDiv({ cls: "ims-row-note", text: formatBytes(file.stat.size) });
 		const image = thumb.querySelector("img");
@@ -430,13 +483,22 @@ export class LibraryTab extends Component {
 		});
 
 		const buttons = this.side.createDiv({ cls: "ims-side-buttons" });
-		const add = (text: string, action: () => void) =>
-			buttons.createEl("button", { text }).addEventListener("click", action);
-		add("View", () => this.plugin.view(file));
-		add("Edit", () => void this.plugin.edit(file));
-		add("Optimize", () => this.plugin.openOptimize([file]));
-		add("Rename", () => this.rename([file]));
-		add("Copy link", () => void this.copyLinks([file]));
+		const add = (text: string, symbol: string, detail: string, action: () => void) =>
+			actionButton(buttons, { icon: symbol, text, detail }, action);
+		add("View", "maximize", "Shows it large. Scroll to zoom.", () => this.plugin.view(file));
+		add(
+			"Edit",
+			"pencil",
+			"Crop, turn, draw, write on it or cover something up.",
+			() => void this.plugin.edit(file),
+		);
+		add("Optimize", "shrink", "Puts it on the Optimize list. Nothing changes yet.", () =>
+			this.plugin.openOptimize([file]),
+		);
+		add("Rename", "text-cursor-input", "Gives it a new name. Links in your notes follow along.", () =>
+			this.rename([file]),
+		);
+		add("Copy link", "link", "Copies a link you can paste into a note.", () => void this.copyLinks([file]));
 
 		this.side.createDiv({
 			cls: "ims-side-heading",
@@ -445,9 +507,10 @@ export class LibraryTab extends Component {
 		for (const use of uses) {
 			const link = this.side.createEl("button", {
 				cls: "ims-side-use",
-				text: use.file.basename,
-				attr: { title: use.file.path },
 			});
+			icon(link, "file-text");
+			link.createSpan({ text: use.file.basename });
+			tip(link, `Opens ${use.file.path} at the picture.`, use.file.basename);
 			link.addEventListener("click", () => void openInNote(app, use.file, file.name));
 		}
 	}
@@ -465,24 +528,37 @@ export class LibraryTab extends Component {
 		if (!files.length) return;
 		const total = files.reduce((sum, file) => sum + file.stat.size, 0);
 		this.bar.createSpan({ text: `${countPictures(files.length)} selected, ${formatBytes(total)}` });
-		const add = (text: string, action: () => void, cls = "") =>
-			this.bar.createEl("button", { text, cls }).addEventListener("click", action);
-		if (this.selected.size < this.shown.length) {
-			add("Select all", () => {
+		const add = (text: string, symbol: string, detail: string, action: () => void, cls = "") =>
+			actionButton(this.bar, { icon: symbol, text, detail, cls }, action);
+		if (this.selected.size < this.shown.length)
+			add("Select all", "check-check", "Selects everything shown above.", () => {
 				for (const { file } of this.shown) this.selected.add(file.path);
 				this.paintSelection();
 				this.renderBar();
 			});
-		}
-		add("Clear", () => {
+		add("Clear", "x", "Selects nothing. The pictures stay.", () => {
 			this.selected.clear();
 			this.paintSelection();
 			this.renderBar();
 		});
-		add("Copy links", () => void this.copyLinks(files));
-		add("Rename", () => this.rename(files));
-		add("Delete", () => void this.remove(files), "mod-warning");
-		add("Optimize", () => this.plugin.openOptimize(files), "mod-cta");
+		add("Copy links", "link", "Copies links you can paste into a note.", () => void this.copyLinks(files));
+		add("Rename", "text-cursor-input", "Names them all from a pattern. You see the names first.", () =>
+			this.rename(files),
+		);
+		add(
+			"Delete",
+			"trash-2",
+			"Asks first. Pictures a note still shows are never deleted.",
+			() => void this.remove(files),
+			"mod-warning",
+		);
+		add(
+			"Optimize",
+			"shrink",
+			"Puts them on the Optimize list. Nothing changes yet.",
+			() => this.plugin.openOptimize(files),
+			"mod-cta",
+		);
 	}
 
 	private rename(files: TFile[]): void {

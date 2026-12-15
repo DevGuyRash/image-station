@@ -1,16 +1,5 @@
-import type { Align, ImageStationSettings, Recipe, SizeRule, SizeValue } from "./contracts";
-
-export const DEFAULT_RECIPE: Recipe = {
-	method: "smart",
-	format: "webp",
-	quality: 82,
-	drawings: false,
-	fidelity: "balanced",
-	maxEdge: null,
-	keepMetadata: false,
-	matte: "#ffffff",
-	minSavingPercent: 5,
-};
+import type { Align, ImageStationSettings, SizeRule, SizeValue } from "./contracts";
+import { DEFAULT_RECIPE, readRecipe } from "./recipe";
 
 export const DEFAULT_SETTINGS: ImageStationSettings = {
 	schema: 1,
@@ -23,13 +12,6 @@ export const DEFAULT_SETTINGS: ImageStationSettings = {
 	captions: false,
 };
 
-export function sameRecipe(a: Recipe, b: Recipe): boolean {
-	return (Object.keys(DEFAULT_RECIPE) as (keyof Recipe)[]).every((key) => a[key] === b[key]);
-}
-
-const OUTPUT_FORMATS = ["webp", "avif", "jpeg", "png"];
-const METHODS = ["smart", "same-type", "lossless", "convert"];
-const FIDELITIES = ["highest", "balanced", "smallest"];
 const UNITS = ["px", "%", "vh", "vw", "vmin", "vmax", "em", "rem"];
 
 function record(value: unknown): Record<string, unknown> {
@@ -54,22 +36,10 @@ function sizeValue(value: unknown): SizeValue | undefined {
 /** data.json can be hand-edited, synced from another version or damaged, so every field is checked on the way in. */
 export function readSettings(stored: unknown): ImageStationSettings {
 	const data = record(stored);
-	const recipe = record(data.recipe);
 	const originals = record(data.originals);
-	const base = DEFAULT_RECIPE;
 	return {
 		schema: 1,
-		recipe: {
-			method: oneOf(recipe.method, METHODS, base.method),
-			format: oneOf(recipe.format, OUTPUT_FORMATS, base.format),
-			quality: between(recipe.quality, 1, 100, base.quality),
-			drawings: recipe.drawings === true,
-			fidelity: oneOf(recipe.fidelity, FIDELITIES, base.fidelity),
-			maxEdge: typeof recipe.maxEdge === "number" && recipe.maxEdge >= 1 ? recipe.maxEdge : null,
-			keepMetadata: recipe.keepMetadata === true,
-			matte: typeof recipe.matte === "string" && /^#[0-9a-f]{6}$/i.test(recipe.matte) ? recipe.matte : base.matte,
-			minSavingPercent: between(recipe.minSavingPercent, 0, 90, base.minSavingPercent),
-		},
+		recipe: readRecipe(data.recipe),
 		originals:
 			originals.keep === "forever" || originals.keep === "never"
 				? { keep: originals.keep }

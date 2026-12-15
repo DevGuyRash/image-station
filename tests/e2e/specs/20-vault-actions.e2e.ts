@@ -72,7 +72,7 @@ describe("vault", () => {
 			const file = await v.createBinary("gradient.png", bytes);
 			const bad = await v.createBinary("bad.png", new ArrayBuffer(5));
 			const note = await v.create("gradient.md", "![[gradient.png]]");
-			const recipe = { ...settings.recipe, method: "convert" as const, format: "webp" as const };
+			const recipe = { ...settings.recipe, type: "webp" as const, detail: "number" as const };
 			const job = actions.optimize([file, bad], recipe);
 			const events: string[] = [];
 			job.onChange((p) => events.push(p.items[0]!.status));
@@ -483,7 +483,7 @@ describe("vault imports and indexing", () => {
 			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
 			const { items } = await actions.add(
 				[{ name: "paste.png", bytes: new Blob([bytes]) }],
-				{ ...settings.recipe, method: "convert", format: "webp" },
+				{ ...settings.recipe, type: "webp", detail: "number" },
 				{ folder: "/", sourcePath: "Start.md" },
 			).done;
 			const item = v.getFileByPath(items[0]!.newPath!)!;

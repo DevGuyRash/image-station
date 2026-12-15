@@ -82,7 +82,7 @@ describe("the station", () => {
 
 		await withPlugin((plugin) => plugin.openOptimize(plugin.library.picturesUnder("Media", true)));
 		await expect($$(".ims-row")).toBeElementsArrayOfSize(2);
-		await $(".ims-verdict strong").waitForDisplayed({ timeout: 60_000 });
+		await $(".ims-verdict .ims-change").waitForDisplayed({ timeout: 60_000 });
 		await press("Optimize 2 pictures");
 		await finishRun();
 
@@ -142,6 +142,25 @@ describe("the station", () => {
 		expect(Math.abs((await shownPicture().getSize("width")) - quarter)).toBeLessThan(2);
 	});
 
+	it("keeps the size pop-up open while a unit is picked from its menu", async () => {
+		await createPicture("photo.png", 1600, 1200);
+		await createNote("Look.md", "![[photo.png]]\n");
+		await openNote("Look.md");
+		await shownPicture().waitForDisplayed();
+		await openPictureMenu(shownPicture());
+		await chooseMenuItem("Picture size");
+		await press("Small", ".ims-popover");
+		await $(".ims-popover .ims-picker").click();
+		const pixels = $(`//*[contains(@class,"ims-menu-name") and text()="pixels"]`);
+		await pixels.waitForDisplayed();
+		await browser.pause(400);
+		await pixels.click();
+		await press("Save", ".ims-popover");
+		await browser.waitUntil(async () => /!\[\[photo\.png\|600(px)?\]\]/.test(await readNote("Look.md")), {
+			timeoutMsg: "the size in pixels was not written to the link",
+		});
+	});
+
 	it("leaves a picture where its link puts it when only the size changes", async () => {
 		await createPicture("Tall/tall.png", 600, 1800);
 		await createNote("Look.md", "![[tall.png|right]]\n");
@@ -196,6 +215,48 @@ describe("the station", () => {
 		expect(await readNote("Look.md")).toBe("![[photo.png]]\n");
 	});
 
+	it("shows a size only while the pointer is on it, then the size the folder gives", async () => {
+		await createPicture("Small/photo.png", 200, 150);
+		await createNote("Look.md", "![[photo.png]]\n");
+		await withPlugin(async (plugin) => {
+			plugin.addSizeRule("Small");
+			plugin.settings.sizeRules.at(-1)!.size = { width: { value: 80, unit: "%" } };
+			await plugin.saveSettings();
+		});
+		await openNote("Look.md");
+		const width = () => shownPicture().getSize("width");
+		const reaches = (wanted: number) =>
+			browser.waitUntil(async () => (await width()) === wanted, {
+				timeoutMsg: `the picture did not become ${wanted} pixels wide`,
+			});
+		await shownPicture().waitForDisplayed();
+		await reaches(200);
+		await openPictureMenu(shownPicture());
+		await chooseMenuItem("Picture size");
+		await $(".ims-popover").waitForDisplayed();
+		const hover = (type: string) =>
+			browser.execute((type) => {
+				const button = document.querySelector('.ims-popover .ims-choice[data-value="small"]')!;
+				button.dispatchEvent(new PointerEvent(type, { pointerType: "mouse" }));
+			}, type);
+		await hover("pointerenter");
+		await browser.waitUntil(async () => (await width()) !== 200);
+		await hover("pointerleave");
+		await reaches(200);
+		await press("Right", ".ims-popover");
+		await reaches(200);
+	});
+
+	it("keeps the keyboard where it was after a choice in the sizes", async () => {
+		await withPlugin((plugin) => plugin.addSizeRule(""));
+		await openTab("sizes");
+		const focused = () => browser.execute(() => document.activeElement?.textContent);
+		await browser.execute(() => document.querySelector<HTMLElement>('.ims-choice[data-value="right"]')!.focus());
+		await browser.keys("Enter");
+		await expect($('.ims-choice[data-value="right"]')).toHaveAttribute("aria-pressed", "true");
+		expect(await focused()).toBe("Right");
+	});
+
 	it("applies a folder size to a picture linked by name only", async () => {
 		await createPicture("Media/Course/tall.png", 800, 2400);
 		await createPicture("Media/other.png", 800, 2400, 5);
@@ -218,9 +279,9 @@ describe("the station", () => {
 		await createPicture("spare.png", 300, 200, 2);
 		await createNote("Note.md", "![[used.png]]\n");
 		await openTab("library");
-		const unused = $(`//*[contains(@class,"ims-segments")]//button[starts-with(normalize-space(),"Unused")]`);
+		const unused = $('.ims-choice[data-value="unused"]');
 		await unused.waitForDisplayed();
-		await browser.waitUntil(async () => (await unused.getText()) === "Unused 1");
+		await browser.waitUntil(async () => (await unused.$(".ims-count").getText()) === "1");
 		await unused.click();
 		await expect($$(".ims-tile")).toBeElementsArrayOfSize(1);
 		const tile = $(".ims-tile");
@@ -240,8 +301,9 @@ describe("the station", () => {
 		await createNote("A.md", "![[one.png]]\n");
 		await createNote("B.md", "![[two.png|200]]\n");
 		await openTab("library");
-		const filter = $(`//*[contains(@class,"ims-segments")]//button[normalize-space()="Duplicates 1"]`);
+		const filter = $('.ims-choice[data-value="duplicates"]');
 		await filter.waitForDisplayed({ timeout: 15_000 });
+		await browser.waitUntil(async () => (await filter.$(".ims-count").getText()) === "1");
 		await filter.click();
 		const keep = $(
 			`//*[contains(@class,"ims-tile") and @data-path="one.png"]//button[normalize-space()="Keep this one"]`,
@@ -273,7 +335,7 @@ describe("the station", () => {
 			await plugin.actions.rename([{ file, newPath: "secret.png" }]);
 		});
 		await openEditor("secret.png");
-		await $('.ims-editor-tools [aria-label="Cover up"]').click();
+		await $('.ims-editor-tools [aria-label^="Cover up"]').click();
 		await $('.ims-swatch[aria-label="Black"]').click();
 		const frame = $(".ims-editor-frame");
 		await browser
@@ -437,14 +499,14 @@ describe("the station", () => {
 	it("remembers the station's choices only when asked", async () => {
 		await createPicture("a.png", 300, 200);
 		await withPlugin((plugin) => plugin.openOptimize(plugin.library.picturesUnder("", true)));
-		await $(`.ims-method input[value="lossless"]`).click();
-		expect(await withPlugin((plugin) => plugin.settings.recipe.method)).toBe("smart");
+		await $('.ims-choice[data-value="every-pixel"]').click();
+		expect(await withPlugin((plugin) => plugin.settings.recipe.detail)).toBe("balanced");
 		await press("Use these choices every time");
 		await browser.waitUntil(
-			async () => (await withPlugin((plugin) => plugin.settings.recipe.method)) === "lossless",
+			async () => (await withPlugin((plugin) => plugin.settings.recipe.detail)) === "every-pixel",
 		);
 		await withPlugin(async (plugin) => {
-			plugin.settings.recipe = { ...plugin.settings.recipe, method: "smart" };
+			plugin.settings.recipe = { ...plugin.settings.recipe, detail: "balanced" };
 			await plugin.saveSettings();
 		});
 	});

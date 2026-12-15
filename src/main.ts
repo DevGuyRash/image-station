@@ -138,7 +138,6 @@ export default class ImageStation extends Plugin {
 			void this.announce("The station is still working on another list. Add these when it is done.");
 			return;
 		}
-		this.station.clear();
 		this.station.addFiles(files);
 		void this.openStation("optimize");
 	}

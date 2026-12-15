@@ -3,25 +3,84 @@ import type { Align, SizeRule, SizeUnit, SizeValue } from "../contracts";
 import type ImageStation from "../main";
 import { chooseFolder, folderLabel } from "./dialogs";
 import { countPictures } from "./format";
-import { renderChoice } from "./recipe-panel";
+import { actionButton, icon, redraw, renderChoice, renderPicker, tip, type Choice, type Tone } from "./controls";
 import { createThumb, isDrawable } from "./thumb";
 
+export interface Unit extends Choice<SizeUnit> {
+	max: number;
+	start: number;
+}
+
 /** The limits offered for each unit; a slider covers them and the number field accepts anything. */
-export const HEIGHT_UNITS: { unit: SizeUnit; name: string; max: number; start: number }[] = [
-	{ unit: "vh", name: "% of the window height", max: 100, start: 70 },
-	{ unit: "px", name: "pixels", max: 2000, start: 500 },
-	{ unit: "em", name: "lines of text", max: 80, start: 25 },
+export const HEIGHT_UNITS: Unit[] = [
+	{
+		value: "vh",
+		name: "% of the window height",
+		detail: "Grows and shrinks with the Obsidian window. 100 is as tall as the window.",
+		max: 100,
+		start: 70,
+	},
+	{ value: "px", name: "pixels", detail: "The same height in every window.", max: 2000, start: 500 },
+	{ value: "em", name: "lines of text", detail: "Grows with your text size.", max: 80, start: 25 },
 ];
-export const WIDTH_UNITS: { unit: SizeUnit; name: string; max: number; start: number }[] = [
-	{ unit: "%", name: "% of the note width", max: 100, start: 60 },
-	{ unit: "vw", name: "% of the window width", max: 100, start: 50 },
-	{ unit: "px", name: "pixels", max: 2400, start: 600 },
-	{ unit: "em", name: "letters wide", max: 120, start: 40 },
+export const WIDTH_UNITS: Unit[] = [
+	{
+		value: "%",
+		name: "% of the note width",
+		detail: "Follows the column your text is in. 100 is as wide as the text.",
+		max: 100,
+		start: 60,
+	},
+	{
+		value: "vw",
+		name: "% of the window width",
+		detail: "Grows and shrinks with the whole Obsidian window, sidebars included.",
+		max: 100,
+		start: 50,
+	},
+	{ value: "px", name: "pixels", detail: "The same width in every window.", max: 2400, start: 600 },
+	{ value: "em", name: "letters wide", detail: "Grows with your text size.", max: 120, start: 40 },
 ];
-export const ALIGNMENTS: { value: Align; name: string }[] = [
-	{ value: "left", name: "Left" },
-	{ value: "center", name: "Centered" },
-	{ value: "right", name: "Right" },
+export const ALIGNMENTS: Choice<Align>[] = [
+	{
+		value: "left",
+		name: "Left",
+		icon: "align-start-vertical",
+		detail: "Pictures start at the left edge of the text. Click again to leave the place alone.",
+	},
+	{
+		value: "center",
+		name: "Centered",
+		icon: "align-center-vertical",
+		detail: "Pictures sit in the middle of the text. Click again to leave the place alone.",
+	},
+	{
+		value: "right",
+		name: "Right",
+		icon: "align-end-vertical",
+		detail: "Pictures end at the right edge of the text. Click again to leave the place alone.",
+	},
+];
+
+const REACHES: Choice<SizeRule["reach"]>[] = [
+	{
+		value: "stored",
+		name: "kept in",
+		detail: "Goes by where the picture file is. It gets this size in every note that shows it.",
+	},
+	{
+		value: "shown",
+		name: "shown by notes in",
+		detail: "Goes by where the note is. Every picture in those notes gets this size, wherever its file is.",
+	},
+];
+const FITS: Choice<SizeRule["fit"]>[] = [
+	{ value: "limit", name: "at most", detail: "Shrinks bigger pictures to this size. Smaller ones stay as they are." },
+	{ value: "exact", name: "always", detail: "Shrinks bigger pictures and stretches smaller ones to this size." },
+];
+const depths = (folder: string): Choice<"yes" | "no">[] => [
+	{ value: "yes", name: "and the folders inside it", detail: `Reaches ${folder} and every folder in it.` },
+	{ value: "no", name: "but not the folders inside it", detail: `Reaches only what is directly in ${folder}.` },
 ];
 
 /** How big pictures look in notes, set for the whole vault or folder by folder. */
@@ -53,24 +112,35 @@ export class SizesTab extends Component {
 
 	private render(): void {
 		if (this.cards) this.removeChild(this.cards);
-		this.cards = this.addChild(new Component());
-		this.root.empty();
+		const cards = (this.cards = this.addChild(new Component()));
+		redraw(this.root, () => this.renderRules(cards));
+	}
+
+	private renderRules(cards: Component): void {
 		const intro = this.root.createDiv({ cls: "ims-sizes-intro" });
 		intro.createDiv({ text: "Decide how big pictures look in your notes. The files are not changed." });
 		intro.createDiv({
 			cls: "ims-row-note",
 			text: "A size set on one picture wins over these. When two folders fit, the deeper one wins.",
 		});
-		for (const rule of this.rules) this.renderRule(rule, this.cards);
+		for (const rule of this.rules) this.renderRule(rule, cards);
 		const buttons = this.root.createDiv({ cls: "ims-sizes-add" });
-		if (!this.rules.some(({ folder }) => folder === "")) {
-			buttons
-				.createEl("button", { text: "Set a size for the whole vault", cls: this.rules.length ? "" : "mod-cta" })
-				.addEventListener("click", () => this.add(""));
-		}
-		buttons
-			.createEl("button", { text: "Set a size for a folder" })
-			.addEventListener("click", () => chooseFolder(this.plugin.app, (folder) => this.add(folder)));
+		if (!this.rules.some(({ folder }) => folder === ""))
+			actionButton(
+				buttons,
+				{
+					icon: "vault",
+					text: "Set a size for the whole vault",
+					detail: "For every picture, except where a folder or the picture itself has its own size.",
+					cls: this.rules.length ? "" : "mod-cta",
+				},
+				() => this.add(""),
+			);
+		actionButton(
+			buttons,
+			{ icon: "folder-plus", text: "Set a size for a folder", detail: "Pick a folder, then its size." },
+			() => chooseFolder(this.plugin.app, (folder) => this.add(folder)),
+		);
 	}
 
 	private add(folder: string): void {
@@ -84,11 +154,11 @@ export class SizesTab extends Component {
 		const picture = new WindowSketch(card.createDiv({ cls: "ims-rule-sketch" }), this.plugin);
 		const reach = debounce(() => void this.showReach(rule, footer, picture), 300, true);
 		owner.register(() => reach.cancel());
-		const changed = (redraw = false) => {
+		const changed = (again = false) => {
 			picture.draw(rule);
 			this.save();
 			reach();
-			if (redraw) {
+			if (again) {
 				this.save.run();
 				this.render();
 			}
@@ -97,56 +167,34 @@ export class SizesTab extends Component {
 		// The rule reads as a sentence whose words can be changed.
 		const sentence = main.createDiv({ cls: "ims-sentence" });
 		sentence.createSpan({ text: "Pictures" });
-		this.select(
+		renderPicker(sentence, "Which pictures", REACHES, rule.reach, (reach) => {
+			rule.reach = reach;
+			changed();
+		});
+		actionButton(
 			sentence,
-			"Which pictures",
-			[
-				["stored", "kept in"],
-				["shown", "shown by notes in"],
-			],
-			rule.reach,
-			(value) => {
-				rule.reach = value as SizeRule["reach"];
-				changed();
+			{
+				icon: rule.folder ? "folder" : "vault",
+				text: folderLabel(rule.folder),
+				detail: "Click to pick another folder.",
+				cls: "ims-folder-button",
 			},
-		);
-		sentence
-			.createEl("button", { cls: "ims-folder-button", text: folderLabel(rule.folder) })
-			.addEventListener("click", () =>
+			() =>
 				chooseFolder(this.plugin.app, (folder) => {
 					rule.folder = folder;
 					changed(true);
 				}),
-			);
-		if (rule.folder !== "") {
-			this.select(
-				sentence,
-				"Subfolders",
-				[
-					["yes", "and the folders inside it"],
-					["no", "but not the folders inside it"],
-				],
-				rule.recursive ? "yes" : "no",
-				(value) => {
-					rule.recursive = value === "yes";
-					changed();
-				},
-			);
-		}
-		sentence.createSpan({ text: "are" });
-		this.select(
-			sentence,
-			"How strictly",
-			[
-				["limit", "at most"],
-				["exact", "always"],
-			],
-			rule.fit,
-			(value) => {
-				rule.fit = value as SizeRule["fit"];
-				changed();
-			},
 		);
+		if (rule.folder !== "")
+			renderPicker(sentence, "Subfolders", depths(rule.folder), rule.recursive ? "yes" : "no", (value) => {
+				rule.recursive = value === "yes";
+				changed();
+			});
+		sentence.createSpan({ text: "are" });
+		renderPicker(sentence, "How strictly", FITS, rule.fit, (fit) => {
+			rule.fit = fit;
+			changed();
+		});
 
 		const controls = main.createDiv({ cls: "ims-rule-controls" });
 		renderSizeControl(controls, "Height", HEIGHT_UNITS, rule.size.height, (height, redraw) => {
@@ -157,24 +205,37 @@ export class SizesTab extends Component {
 			rule.size = { ...rule.size, width };
 			changed(redraw);
 		});
-		const place = controls.createDiv({ cls: "ims-size-control" });
-		place.createSpan({ cls: "ims-size-name", text: "Place" });
-		renderChoice(place, "Place", ALIGNMENTS, rule.size.align ?? null, (align) => {
-			rule.size = { ...rule.size, align: rule.size.align === align ? undefined : align };
-			changed(true);
-		});
+		renderPlace(
+			controls,
+			rule.size.align,
+			(align) => {
+				rule.size = { ...rule.size, align };
+				changed(true);
+			},
+			(align) => picture.draw(align ? { ...rule, size: { ...rule.size, align } } : rule),
+		);
 
 		const footer = main.createDiv({ cls: "ims-rule-footer" });
 		footer.createEl("details", { cls: "ims-reach" }).createEl("summary", { text: "Counting pictures" });
 		const tools = footer.createDiv({ cls: "ims-rule-tools" });
-		tools.createEl("button", { text: rule.enabled ? "Turn off" : "Turn on" }).addEventListener("click", () => {
-			rule.enabled = !rule.enabled;
-			changed(true);
-		});
-		tools.createEl("button", { text: "Remove" }).addEventListener("click", () => {
-			this.plugin.settings.sizeRules = this.rules.filter((other) => other !== rule);
-			changed(true);
-		});
+		actionButton(
+			tools,
+			rule.enabled
+				? { icon: "eye-off", text: "Turn off", detail: "Keeps this setting but stops using it." }
+				: { icon: "eye", text: "Turn on", detail: "Starts using this setting again." },
+			() => {
+				rule.enabled = !rule.enabled;
+				changed(true);
+			},
+		);
+		actionButton(
+			tools,
+			{ icon: "trash-2", text: "Remove", detail: "Deletes this setting. Your pictures stay.", cls: "is-danger" },
+			() => {
+				this.plugin.settings.sizeRules = this.rules.filter((other) => other !== rule);
+				changed(true);
+			},
+		);
 		picture.draw(rule);
 		void this.showReach(rule, footer, picture);
 	}
@@ -188,30 +249,17 @@ export class SizesTab extends Component {
 		sketch.use(files.find((file) => isDrawable(file.extension)) ?? null);
 		const wasOpen = details.open;
 		details.empty();
-		details.createEl("summary", { text: reachText(rule, files.length, kept.length) });
+		const summary = details.createEl("summary", { text: reachText(rule, files.length, kept.length) });
+		tip(summary, "Click to see them.");
 		const strip = details.createDiv({ cls: "ims-reach-strip" });
 		const fill = () => {
 			if (!details.open || strip.hasChildNodes()) return;
-			for (const file of files.slice(0, 60))
-				createThumb(strip, app, engine, file).setAttribute("title", file.path);
+			for (const file of files.slice(0, 60)) tip(createThumb(strip, app, engine, file), file.path, "");
 			if (files.length > 60) strip.createDiv({ cls: "ims-row-note", text: `and ${files.length - 60} more` });
 		};
 		details.addEventListener("toggle", fill);
 		details.open = wasOpen;
 		fill();
-	}
-
-	private select(
-		parent: HTMLElement,
-		label: string,
-		options: [string, string][],
-		value: string,
-		choose: (value: string) => void,
-	): void {
-		const select = parent.createEl("select", { cls: "dropdown", attr: { "aria-label": label } });
-		for (const [option, text] of options) select.createEl("option", { value: option, text });
-		select.value = value;
-		select.addEventListener("change", () => choose(select.value));
 	}
 }
 
@@ -224,42 +272,73 @@ function reachText(rule: SizeRule, changed: number, kept: number): string {
 	return `${rule.enabled ? "Changes" : "Off. Would change"} ${count}${kept ? `, ${others}` : ""}`;
 }
 
+/** A side's name in the same colour as its line in the sketch. */
+function sideName(parent: HTMLElement, name: string, symbol: string, tone: Tone, detail: string): void {
+	const label = parent.createSpan({ cls: "ims-size-name" });
+	icon(label, symbol, tone);
+	label.createSpan({ text: name });
+	tip(label, detail, name);
+}
+
+export function renderPlace(
+	parent: HTMLElement,
+	chosen: Align | undefined,
+	choose: (align: Align | undefined) => void,
+	preview: (align: Align | null) => void,
+): void {
+	const row = parent.createDiv({ cls: "ims-size-control" });
+	sideName(row, "Place", "align-horizontal-justify-center", "orange", "Where pictures sit across the note.");
+	renderChoice(
+		row,
+		"Place",
+		ALIGNMENTS,
+		chosen ?? null,
+		(align) => choose(align === chosen ? undefined : align),
+		preview,
+	);
+}
+
 /** Slider, number and unit for one side. An empty number means no limit on that side. */
 export function renderSizeControl(
 	parent: HTMLElement,
-	name: string,
-	units: { unit: SizeUnit; name: string; max: number; start: number }[],
+	name: "Height" | "Width",
+	units: Unit[],
 	value: SizeValue | undefined,
 	change: (value: SizeValue | undefined, redraw: boolean) => void,
 ): void {
 	const row = parent.createDiv({ cls: "ims-size-control" });
-	row.createSpan({ cls: "ims-size-name", text: name });
+	if (name === "Height") sideName(row, name, "move-vertical", "purple", "How tall pictures are.");
+	else sideName(row, name, "move-horizontal", "cyan", "How wide pictures are.");
+	const side = name.toLowerCase();
 	if (!value) {
 		const first = units[0];
-		row.createEl("button", { text: `Set a ${name.toLowerCase()}` }).addEventListener(
-			"click",
-			() => first && change({ value: first.start, unit: first.unit }, true),
+		actionButton(
+			row,
+			{ icon: "plus", text: `Set a ${side}`, detail: `There is no limit on the ${side} now.` },
+			() => first && change({ value: first.start, unit: first.value }, true),
 		);
 		return;
 	}
 	// A bare % height means the window height, the same thing vh says.
-	const unit = units.find((option) => option.unit === value.unit) ?? (value.unit === "%" ? units[0] : undefined);
+	const unit = units.find((option) => option.value === value.unit) ?? (value.unit === "%" ? units[0] : undefined);
 	const slider = new SliderComponent(row)
 		.setLimits(1, unit?.max ?? 100, 1)
 		.setDisplayFormat(() => "")
 		.setInstant(true)
 		.setValue(Math.min(value.value, unit?.max ?? 100));
-	slider.sliderEl.setAttribute("aria-label", name);
+	tip(slider.sliderEl, `Drag to change the ${side}. The other side follows, so nothing gets squashed.`, name);
 	const number = row.createEl("input", {
 		type: "number",
 		cls: "ims-size-number",
-		attr: { min: "1", "aria-label": `${name} as a number` },
+		attr: { min: "1" },
 	});
+	tip(number, "Type any number, even one past the end of the slider.", `${name} as a number`);
 	number.value = String(value.value);
-	const select = row.createEl("select", { cls: "dropdown", attr: { "aria-label": `${name} unit` } });
-	for (const option of units) select.createEl("option", { value: option.unit, text: option.name });
-	if (!unit) select.createEl("option", { value: value.unit, text: value.unit });
-	select.value = unit?.unit ?? value.unit;
+	const written = { value: value.unit, name: value.unit, detail: "Written in the settings by hand." };
+	renderPicker(row, `${name} unit`, unit ? units : [...units, written], unit?.value ?? value.unit, (chosen) => {
+		const next = units.find((option) => option.value === chosen);
+		if (next) change({ value: next.start, unit: next.value }, true);
+	});
 	let current = value;
 	const update = (next: number) => {
 		if (!Number.isFinite(next) || next <= 0) return;
@@ -273,14 +352,8 @@ export function renderSizeControl(
 		update(next);
 		if (next > 0) slider.setValue(next);
 	});
-	select.addEventListener("change", () => {
-		const next = units.find((option) => option.unit === select.value);
-		if (next) change({ value: next.start, unit: next.unit }, true);
-	});
-	const clear = row.createEl("button", {
-		cls: "clickable-icon",
-		attr: { "aria-label": `No ${name.toLowerCase()} limit` },
-	});
+	const clear = row.createEl("button", { cls: "clickable-icon" });
+	tip(clear, `Pictures keep their own ${side}, up to the width of the note.`, `No ${side} limit`);
 	setIcon(clear, "x");
 	clear.addEventListener("click", () => change(undefined, true));
 }
@@ -300,7 +373,10 @@ class WindowSketch {
 		this.frame = parent.createDiv({ cls: "ims-sketch", attr: { "aria-hidden": "true" } });
 		const note = this.frame.createDiv({ cls: "ims-sketch-note" });
 		for (let line = 0; line < 2; line++) note.createDiv({ cls: "ims-sketch-line" });
-		this.image = note.createEl("img", { attr: { alt: "" } });
+		const box = note.createDiv({ cls: "ims-sketch-picture" });
+		this.image = box.createEl("img", { attr: { alt: "" } });
+		box.createDiv({ cls: "ims-sketch-height" });
+		box.createDiv({ cls: "ims-sketch-width" });
 		for (let line = 0; line < 8; line++) note.createDiv({ cls: "ims-sketch-line" });
 		this.caption = parent.createDiv({ cls: "ims-row-note" });
 		this.image.addEventListener("load", () => this.rule && this.draw(this.rule));
@@ -333,6 +409,8 @@ class WindowSketch {
 			"--ims-picture-height": `${shown.height * scale}px`,
 		});
 		this.frame.setAttribute("data-align", rule.size.align ?? "left");
+		this.frame.toggleClass("has-height", rule.size.height !== undefined);
+		this.frame.toggleClass("has-width", rule.size.width !== undefined);
 		this.caption.setText(
 			this.file
 				? `${this.file.name} would be ${Math.round(shown.width)} × ${Math.round(shown.height)} pixels in this window`

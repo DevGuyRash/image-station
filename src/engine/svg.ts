@@ -117,7 +117,7 @@ export async function shrinkSVG(
 			const result = await optimize(b, {
 				...recipe,
 				maxEdge: null,
-				method: recipe.method === "lossless" ? "lossless" : "smart",
+				type: "smart",
 				minSavingPercent: 0,
 			});
 			if (result.status !== "optimized") continue;
