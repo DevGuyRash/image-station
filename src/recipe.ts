@@ -4,6 +4,8 @@ export const DEFAULT_RECIPE: Recipe = {
 	type: "smart",
 	detail: "balanced",
 	quality: 82,
+	targetBytes: 500_000,
+	effort: "normal",
 	drawings: false,
 	maxEdge: null,
 	keepMetadata: false,
@@ -11,7 +13,7 @@ export const DEFAULT_RECIPE: Recipe = {
 	minSavingPercent: 5,
 };
 
-export const OUTPUT_FORMATS: OutputFormat[] = ["webp", "avif", "jpeg", "png"];
+export const OUTPUT_FORMATS: OutputFormat[] = ["webp", "avif", "jpeg", "png", "gif", "svg"];
 /** From most to least. */
 export const FIDELITIES: Fidelity[] = ["highest", "balanced", "smallest"];
 
@@ -22,8 +24,9 @@ export function targetType({ type }: Recipe): OutputFormat | null {
 
 /** Whether a file type can deliver a detail. A number only means something to one lossy encoder. */
 export function allows(type: Recipe["type"], detail: Detail): boolean {
-	if (detail === "every-pixel") return type !== "jpeg" && type !== "avif";
-	if (detail === "number") return type !== "smart" && type !== "keep" && type !== "png";
+	if (detail === "every-pixel") return ["smart", "keep", "webp", "png"].includes(type);
+	if (detail === "number") return ["webp", "avif", "jpeg"].includes(type);
+	if (detail === "size") return ["smart", "webp", "avif", "jpeg"].includes(type);
 	return true;
 }
 
@@ -57,6 +60,10 @@ export function covers(previous: Recipe, next: Recipe): boolean {
 		return false;
 	if (next.detail === "number" || previous.detail === "number")
 		return next.detail === "every-pixel" || (next.detail === previous.detail && next.quality >= previous.quality);
+	if (next.detail === "size" || previous.detail === "size")
+		return next.detail === previous.detail && next.targetBytes >= previous.targetBytes;
+	// Packing pixels harder loses nothing, so it is always worth another go.
+	if (next.detail === "every-pixel" && next.effort === "thorough" && previous.effort !== "thorough") return false;
 	const order: Detail[] = ["every-pixel", ...FIDELITIES];
 	return order.indexOf(next.detail) <= order.indexOf(previous.detail);
 }
@@ -78,11 +85,13 @@ export function readRecipe(value: unknown): Recipe {
 	const { type, detail } = "method" in stored && !("type" in stored) ? fromMethod(stored) : stored;
 	const base = DEFAULT_RECIPE;
 	const types: unknown[] = ["smart", "keep", ...OUTPUT_FORMATS];
-	const details: unknown[] = ["every-pixel", ...FIDELITIES, "number"];
+	const details: unknown[] = ["every-pixel", ...FIDELITIES, "number", "size"];
 	return tidy({
 		type: types.includes(type) ? (type as Recipe["type"]) : base.type,
 		detail: details.includes(detail) ? (detail as Detail) : base.detail,
 		quality: between(stored.quality, 1, 100, base.quality),
+		targetBytes: between(stored.targetBytes, 10_000, 100_000_000, base.targetBytes),
+		effort: stored.effort === "thorough" ? "thorough" : base.effort,
 		drawings: stored.drawings === true,
 		maxEdge: typeof stored.maxEdge === "number" && stored.maxEdge >= 1 ? stored.maxEdge : null,
 		keepMetadata: stored.keepMetadata === true,

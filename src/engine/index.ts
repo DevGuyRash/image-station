@@ -1,7 +1,7 @@
 import { Platform } from "obsidian";
 import { PictureError, type EngineCallOptions, type PictureEngine, type OptimizeOutcome } from "../contracts";
 import source from "worker:./worker";
-import { dimensions, type Render, type Reply, type Task, type Result } from "./protocol";
+import { dimensions, type Render, type Reply, type Retouch, type Task, type Result } from "./protocol";
 
 async function render(request: Render, signal: AbortSignal) {
 	const canvas = createEl("canvas");
@@ -56,6 +56,9 @@ interface Job {
 	worker?: Worker;
 }
 
+const RETOUCH: Record<Retouch["op"], true> = { develop: true, suggestTone: true, cutOut: true, contentBox: true };
+const isRetouch = (task: Task): task is Retouch => task.op in RETOUCH;
+
 export function createEngine(): PictureEngine {
 	const mobile = Platform.isMobile;
 	const concurrency = mobile ? 1 : Math.max(1, Math.min(3, Math.floor(navigator.hardwareConcurrency / 2) || 1));
@@ -71,9 +74,16 @@ export function createEngine(): PictureEngine {
 
 	const pending = new Set<Job>();
 	const active = new Set<Job>();
+	/** One more worker than usual is for the editor, so that a long list never holds up a slider. */
+	function next(): Job | undefined {
+		if (disposed) return undefined;
+		const editing = [...active].filter(({ task }) => isRetouch(task)).length;
+		for (const job of pending) if (isRetouch(job.task) ? !editing : active.size - editing < concurrency) return job;
+		return undefined;
+	}
 	function pump() {
-		while (!disposed && pending.size && active.size < concurrency) {
-			const job = pending.values().next().value!;
+		for (let found = next(); found; found = next()) {
+			const job = found;
 			pending.delete(job);
 			try {
 				url ??= URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
@@ -144,7 +154,13 @@ export function createEngine(): PictureEngine {
 					throw new PictureError("This picture is too large to save safely. Try a smaller copy.");
 				}
 			}
-			if ("bytes" in task && task.bytes.byteLength > (mobile ? 24 : 64) * 1024 * 1024)
+			const sizes =
+				task.op === "copyAs"
+					? task.pictures.map(({ bytes }) => bytes.byteLength)
+					: "bytes" in task
+						? [task.bytes.byteLength]
+						: [];
+			if (sizes.some((size) => size > (mobile ? 24 : 64) * 1024 * 1024))
 				throw new PictureError("This picture is too large to open safely. Try a smaller copy.");
 			if (pending.size >= 512)
 				throw new PictureError("Too many pictures are waiting. Try again after this batch.");
@@ -162,15 +178,20 @@ export function createEngine(): PictureEngine {
 	}
 	return {
 		concurrency,
-		inspect: (bytes, _name, o) => run({ op: "inspect", bytes }, o),
+		inspect: (bytes, name, o) => run({ op: "inspect", bytes, name }, o),
 		optimize: async (bytes, name, recipe, o) => {
-			const result = await run<OptimizeOutcome>({ op: "optimize", bytes, recipe }, o);
+			const result = await run<OptimizeOutcome>({ op: "optimize", bytes, name, recipe }, o);
 			if (result.status === "optimized" && result.kind === "jpeg" && /\.jpeg$/i.test(name))
 				result.extension = "jpeg";
 			return result;
 		},
-		preview: (bytes, _name, edge, o) => run({ op: "preview", bytes, edge }, o),
+		preview: (bytes, name, edge, o) => run({ op: "preview", bytes, name, edge }, o),
 		encode: (pixels, format, quality, o) => run({ op: "encode", pixels, format, quality }, o),
+		copyAs: (pictures, format, o) => run({ op: "copyAs", pictures, format }, o),
+		develop: (pixels, development, o) => run({ op: "develop", pixels, development }, o),
+		suggestTone: (pixels, o) => run({ op: "suggestTone", pixels }, o),
+		cutOut: (pixels, cuts, o) => run({ op: "cutOut", pixels, cuts }, o),
+		contentBox: (pixels, o) => run({ op: "contentBox", pixels }, o),
 		dispose() {
 			disposed = true;
 			for (const job of [...pending, ...active]) cancel(job);

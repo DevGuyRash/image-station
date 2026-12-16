@@ -414,6 +414,19 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				]);
 				return vault.getFileByPath(to)!;
 			}),
+		async copyAs(files, format) {
+			const [first] = files;
+			if (!first) throw new Error("Choose a picture first.");
+			files.forEach(valid);
+			const pictures = [];
+			for (const file of files) pictures.push({ bytes: await vault.readBinary(file), name: file.name });
+			const bytes = new Blob([await engine.copyAs(pictures, format)]);
+			return history.exclusive(async () => {
+				const to = names().reserve(replaceExtension(first.path, format));
+				await history.commit("add", [{ from: null, to, bytes, technique: `${format.toUpperCase()} copy` }]);
+				return vault.getFileByPath(to)!;
+			});
+		},
 		add(pictures, recipe, where) {
 			const items: JobItem[] = pictures.map(({ name, bytes }) => ({
 				path: name,

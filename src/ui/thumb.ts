@@ -2,7 +2,7 @@ import { setIcon, type App, type TFile } from "obsidian";
 import type { PictureEngine } from "../contracts";
 
 /** Types no Obsidian version can draw; these need a converted preview. */
-const UNDRAWABLE = new Set(["heic", "heif", "tif", "tiff"]);
+const UNDRAWABLE = new Set("heic heif tif tiff jxl psd tga qoi pbm pgm ppm pnm jp2 j2k hdr exr".split(" "));
 
 export function isDrawable(extension: string): boolean {
 	return !UNDRAWABLE.has(extension.toLowerCase());

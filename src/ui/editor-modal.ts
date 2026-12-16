@@ -1,5 +1,5 @@
 import { Modal, Notice, setIcon, Setting, SliderComponent, type TFile } from "obsidian";
-import type { OutputFormat } from "../contracts";
+import type { StillFormat } from "../contracts";
 import type ImageStation from "../main";
 import { wayBack } from "../words";
 import { actionButton, renderChoice, tip } from "./controls";
@@ -52,7 +52,7 @@ const SHAPES: { name: string; ratio: number | null; detail: string }[] = [
 	{ name: "3:4", ratio: 3 / 4, detail: "A photo standing up." },
 ];
 const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
-const SAVABLE: Record<string, OutputFormat> = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp", avif: "avif" };
+const SAVABLE: Record<string, StillFormat> = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp", avif: "avif" };
 
 /** Opens the editor, or says why this picture cannot be edited. */
 export async function openEditor(plugin: ImageStation, file: TFile): Promise<void> {

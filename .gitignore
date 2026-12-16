@@ -1,4 +1,7 @@
 node_modules/
+/target/
+/wasm/*
+!/wasm/*.d.ts
 /main.js
 /main.js.map
 *.tsbuildinfo

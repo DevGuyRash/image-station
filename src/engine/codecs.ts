@@ -8,15 +8,13 @@ import { defaultOptions as webpOptions } from "@jsquash/webp/meta.js";
 import makeHeif from "libheif-js/libheif-wasm/libheif.js";
 import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
 import { orient, readTiff } from "./tiff";
-import type { OutputFormat } from "../contracts";
+import type { StillFormat } from "../contracts";
 import { dimensions, type Bytes, type Render } from "./protocol";
 import { requireValid, png } from "./binary";
 import { orientation, type Header } from "./container";
+import { readRare } from "./formats";
+import { inflate } from "./wasm";
 
-async function inflate(binary: Uint8Array) {
-	const stream = new Blob([binary as Bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-	return new Response(stream).arrayBuffer();
-}
 let avif: Awaited<ReturnType<typeof makeAvif>>, webp: Awaited<ReturnType<typeof makeWebp>>;
 interface HeifImage {
 	is_primary(): boolean;
@@ -102,6 +100,7 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 	if (h.kind === "tiff") return readTiff(b, h, mobile);
 	dimensions(h.width, h.height, mobile);
 	if (h.kind === "heic") return heic(b, mobile);
+	if (["jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind)) return readRare(b, h, mobile);
 
 	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
 	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
@@ -146,7 +145,7 @@ export function matte(pixels: ImageData, hex: string) {
 }
 export async function encode(
 	pixels: ImageData,
-	format: OutputFormat,
+	format: StillFormat,
 	quality: number,
 	lossless = false,
 ): Promise<Bytes> {

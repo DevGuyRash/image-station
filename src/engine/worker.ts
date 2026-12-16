@@ -5,12 +5,14 @@ import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } 
 import { similarity, indexed, transparent, hasFlatAreas } from "./quality";
 import { animation } from "./animation";
 import { OUTPUT_FORMATS, targetType } from "../recipe";
+import { copyAs } from "./formats";
+import { contentBox, cutOut, develop, suggestTone } from "./retouch";
 import { dimensions, type Bytes, type Task, type Result } from "./protocol";
 import type {
 	PictureInfo,
 	OptimizeOutcome,
 	Recipe,
-	OutputFormat,
+	StillFormat,
 	Detail,
 	PictureKind,
 	UnchangedReason,
@@ -51,7 +53,10 @@ function saves(original: number, output: number, r: Recipe) {
 	return output < original && (original - output) * 100 >= original * r.minSavingPercent;
 }
 /** Qualities to try in turn, and how alike the result has to look. Nothing lossy can keep every pixel. */
-const profiles: Record<Exclude<Detail, "number">, { webp: number[]; jpeg: number[]; avif: number[]; min: number }> = {
+const profiles: Record<
+	Exclude<Detail, "number" | "size">,
+	{ webp: number[]; jpeg: number[]; avif: number[]; min: number }
+> = {
 	"every-pixel": { webp: [], jpeg: [], avif: [], min: 1 },
 	highest: { webp: [96], jpeg: [97], avif: [88], min: 0.985 },
 	balanced: { webp: [84, 92], jpeg: [88, 94], avif: [68, 82], min: 0.955 },
@@ -88,7 +93,9 @@ async function shrink(
 	r: Recipe,
 	mobile: boolean,
 ): Promise<OptimizeOutcome> {
-	const target = targetType(r),
+	// GIF, SVG and a size to stay under are for the Rust parts to make.
+	if (r.type === "gif" || r.type === "svg" || r.detail === "size") return unchanged(before, "unsupported");
+	const target = targetType(r) as StillFormat | null,
 		smart = r.type === "smart",
 		exact = r.detail === "every-pixel";
 	if (before.animated) {
@@ -115,7 +122,7 @@ async function shrink(
 	let limit = become ? Infinity : bytes.length;
 	/** Says whether a better quality is worth a try, which it is only when this one did not look alike enough. */
 	async function consider(
-		kind: OutputFormat,
+		kind: StillFormat,
 		q: number,
 		{ min, lossless = false, palette = false }: { min: number; lossless?: boolean; palette?: boolean },
 	): Promise<boolean> {
@@ -157,7 +164,7 @@ async function shrink(
 		}
 	}
 	const only = target ?? h.kind;
-	const can = (kind: OutputFormat) => smart || only === kind;
+	const can = (kind: StillFormat) => smart || only === kind;
 	const flat = hasFlatAreas(pixels);
 	if (!h.profile && can("png") && (flat || !smart))
 		await consider("png", 100, { min, lossless: exact, palette: true });
@@ -182,10 +189,25 @@ async function shrink(
 async function run(task: Task, mobile: boolean): Promise<Result> {
 	if (task.op === "encode") {
 		dimensions(task.pixels.width, task.pixels.height, mobile);
-		return encode(task.format === "jpeg" ? matte(task.pixels, "#ffffff") : task.pixels, task.format, task.quality);
+		const pixels = task.format === "jpeg" ? matte(task.pixels, "#ffffff") : task.pixels;
+		return encode(pixels, task.format, task.quality ?? 100, task.quality === null);
+	}
+	if (task.op === "develop") return develop(task.pixels, task.development);
+	if (task.op === "suggestTone") return suggestTone(task.pixels);
+	if (task.op === "cutOut") return cutOut(task.pixels, task.cuts);
+	if (task.op === "contentBox") return contentBox(task.pixels);
+	if (task.op === "copyAs") {
+		const pages = [];
+		for (const picture of task.pictures) {
+			const bytes = new Uint8Array(picture.bytes),
+				h = header(bytes, picture.name);
+			const pixels = h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, mobile);
+			pages.push({ pixels, bytes, header: h });
+		}
+		return copyAs(pages, task.format);
 	}
 	const bytes = new Uint8Array(task.bytes),
-		h = header(bytes);
+		h = header(bytes, task.name);
 	const svg = h.kind === "svg" ? await openSVG(bytes, mobile) : null;
 	const pixels = svg?.pixels ?? (await decode(bytes, h, mobile));
 	const before = svg?.info ?? info(pixels, h);
@@ -200,7 +222,7 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 		const result = await shrinkSVG(
 			svg,
 			r,
-			r.detail === "number" ? 0 : profiles[r.detail].min,
+			r.detail === "number" || r.detail === "size" ? 0 : profiles[r.detail].min,
 			async (b, recipe) => {
 				const embedded = header(b),
 					image = await decode(b, embedded, mobile);
@@ -232,9 +254,11 @@ self.onmessage = ({ data }: MessageEvent<{ task: Task; mobile: boolean } | { ren
 			const out =
 				result instanceof Uint8Array
 					? result
-					: "status" in result && result.status === "optimized"
-						? result.bytes
-						: null;
+					: result instanceof ImageData
+						? result.data
+						: "status" in result && result.status === "optimized"
+							? result.bytes
+							: null;
 			self.postMessage({ result }, { transfer: out ? [out.buffer] : [] });
 		})
 		.catch((e: unknown) => {

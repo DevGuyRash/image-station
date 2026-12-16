@@ -1,5 +1,6 @@
 import { readItems } from "./bmff";
-import type { OutputFormat, PictureKind } from "../contracts";
+import type { PictureKind, StillFormat } from "../contracts";
+import { rareHeader } from "./rare";
 import type { Bytes } from "./protocol";
 import { ascii, string, join, numberBytes, requireValid, png, riff, webp } from "./binary";
 const xmpKey = "XML:com.adobe.xmp\0";
@@ -84,7 +85,9 @@ function gif(b: Bytes, v: DataView, h: Header) {
 	h.animated = h.delays.length > 1;
 }
 
-export function header(b: Bytes): Header {
+export function header(b: Bytes, name = ""): Header {
+	const rare = rareHeader(b, name);
+	if (rare) return rare;
 	const v = new DataView(b.buffer, b.byteOffset, b.length);
 	const s = (i: number, n: number) => string(b, i, n);
 	const h: Header = { kind: "png", width: 0, height: 0, animated: false };
@@ -289,7 +292,7 @@ export async function unpackXMP(h: Header) {
 	}
 }
 
-export function metadata(b: Bytes, kind: OutputFormat, h: Header, width: number, height: number, alpha: boolean) {
+export function metadata(b: Bytes, kind: StillFormat, h: Header, width: number, height: number, alpha: boolean) {
 	if (!h.exif && !h.xmp) return b;
 	const exif = h.exif ? resetOrientation(h.exif) : null;
 	const xmp = h.xmp

@@ -1,12 +1,30 @@
-import type { OutputFormat, Recipe, PictureInfo, OptimizeOutcome } from "../contracts";
+import type {
+	CopyFormat,
+	Cut,
+	Development,
+	OptimizeOutcome,
+	PictureInfo,
+	PixelBox,
+	Recipe,
+	StillFormat,
+	Tone,
+} from "../contracts";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 export type Task =
-	| { op: "inspect"; bytes: ArrayBuffer }
-	| { op: "optimize"; bytes: ArrayBuffer; recipe: Recipe }
-	| { op: "preview"; bytes: ArrayBuffer; edge: number }
-	| { op: "encode"; pixels: ImageData; format: OutputFormat; quality: number };
-export type Result = PictureInfo | OptimizeOutcome | Blob | Bytes;
+	| { op: "inspect"; bytes: ArrayBuffer; name: string }
+	| { op: "optimize"; bytes: ArrayBuffer; name: string; recipe: Recipe }
+	| { op: "preview"; bytes: ArrayBuffer; name: string; edge: number }
+	| { op: "copyAs"; pictures: { bytes: ArrayBuffer; name: string }[]; format: CopyFormat }
+	| { op: "encode"; pixels: ImageData; format: StillFormat; quality: number | null }
+	| Retouch;
+/** The editor's work. Somebody is watching, so it gets a worker of its own. */
+export type Retouch =
+	| { op: "develop"; pixels: ImageData; development: Development }
+	| { op: "suggestTone"; pixels: ImageData }
+	| { op: "cutOut"; pixels: ImageData; cuts: Cut[] }
+	| { op: "contentBox"; pixels: ImageData };
+export type Result = PictureInfo | OptimizeOutcome | Blob | Bytes | ImageData | Tone | PixelBox;
 
 // Some WebViews only expose a canvas on the document. SVG also needs an image element.
 export type Render =

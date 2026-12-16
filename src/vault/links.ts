@@ -1,4 +1,5 @@
-export const picture = /\.(?:avif|jpe?g|jfif|png|webp|svg|bmp|ico|gif|tiff?|heic|heif)$/i;
+export const picture =
+	/\.(?:avif|jpe?g|jfif|png|webp|svg|bmp|ico|gif|tiff?|heic|heif|jxl|psd|tga|qoi|p[bgpn]m|jp2|j2k|hdr|exr)$/i;
 export interface Link {
 	from: number;
 	to: number;
