@@ -170,6 +170,18 @@ describe("copying pictures", () => {
 		expect(await paths()).not.toContain("photo 1.png");
 	});
 
+	it("offers everything for a picture whose name Obsidian would cut short", async () => {
+		await addHalves("shot #1.png", 640, 400);
+		await openFile("shot #1.png");
+		const tab = $('.workspace-leaf.mod-active [data-type="image"] img');
+		expect(await viaMenu(tab)).toMatchObject({ size: [640, 400], left: RED, right: BLUE });
+		await openPictureMenu(tab);
+		await $(".menu").waitForDisplayed();
+		const offered = await menuItems();
+		expect(offered).toEqual(expect.arrayContaining(["Edit picture", "Convert picture"]));
+		expect(offered.filter((item) => item === "Copy picture")).toHaveLength(1);
+	});
+
 	it("copies a picture on a canvas", async () => {
 		await addHalves("photo.png", 640, 400);
 		await browser.executeObsidian(({ app }) =>
@@ -292,6 +304,64 @@ describe("copying pictures", () => {
 			expect(await viaMenu($(`${view} img.drawn`))).toMatchObject({ size: [300, 120], left: RED, right: RED });
 			expect(await paths()).toEqual(before);
 		});
+
+		it("copies a drawing another plugin shows as shapes, in a note you read and one you edit", async () => {
+			await browser.executeObsidian(
+				async ({ app, obsidian }, drawing) => {
+					const { embedRegistry } = app as never as {
+						embedRegistry: {
+							registerExtension(
+								type: string,
+								show: (place: { containerEl: HTMLElement }) => unknown,
+							): void;
+						};
+					};
+					embedRegistry.registerExtension("drawing", ({ containerEl }) =>
+						Object.assign(new obsidian.Component(), {
+							loadFile: () => {
+								const shapes = new DOMParser().parseFromString(
+									drawing,
+									"image/svg+xml",
+								).documentElement;
+								shapes.classList.add("drawn");
+								containerEl.classList.add("media-embed", "image-embed");
+								containerEl.replaceChildren(shapes);
+							},
+						}),
+					);
+					await app.vault.create("Plan.drawing", "");
+				},
+				HALVES(300, 120),
+			);
+			await createNote("Look.md", "![[Plan.drawing]]\n\nThe end\n");
+			for (const mode of ["preview", "source"] as const) {
+				await openNote("Look.md", mode);
+				const view = `.workspace-leaf.mod-active .markdown-${mode === "source" ? "source" : "reading"}-view`;
+				expect([mode, await viaMenu($(`${view} svg.drawn`))]).toEqual([
+					mode,
+					expect.objectContaining({ size: [2048, 819], left: RED, right: BLUE }),
+				]);
+			}
+		});
+	});
+
+	it("never shows one picture while the buttons are about the next", async () => {
+		await createPicture("Trip/a.png", 900, 600, 1);
+		await browser.executeObsidian(({ app }) => app.vault.createFolder("Trip").catch(() => undefined));
+		// This type has to be opened by the plugin first, which takes a while.
+		await addFile("Trip/b.heic", readFileSync("tests/fixtures/engine/sample.heic"));
+		await openViewer("Trip/a.png");
+		const right = await browser.execute(() => {
+			const next = [...document.querySelectorAll<HTMLElement>(".ims-view-bar button")];
+			next.find((each) => each.textContent === "Next")!.click();
+			return [
+				document.querySelector(".ims-wide-modal .modal-title")!.textContent,
+				document.querySelector(".ims-stage-layer img")!.getAttribute("src"),
+			];
+		});
+		expect(right).toEqual(["b.heic", null]);
+		await $(".ims-wide-modal .ims-stage:not(.is-empty)").waitForExist({ timeout: 30_000 });
+		expect(await copied(() => press("Copy", ".ims-view-bar"))).toMatchObject({ size: [96, 64] });
 	});
 
 	it("converts in the viewer, stays on the picture, and goes back with it", async () => {
@@ -312,6 +382,13 @@ describe("copying pictures", () => {
 		await viewerShows("Trip/b 1.webp");
 		expect(await readNote("Day.md")).toBe("![[b 1.webp]]\n");
 		expect(await copied(() => press("Copy", ".ims-view-bar"))).toMatchObject({ size: [900, 600] });
+
+		// Looking at another picture in between must not make it lose track.
+		const start = (await paths()).filter((path) => path.startsWith("Trip/"));
+		await press("Next", ".ims-view-bar");
+		await viewerShows(start[(start.indexOf("Trip/b 1.webp") + 1) % start.length]!);
+		await press("Previous", ".ims-view-bar");
+		await viewerShows("Trip/b 1.webp");
 
 		// The message with the way back may have been clicked away by then, so this uses what its button uses.
 		await withPlugin(async (plugin) => plugin.putBack((await plugin.history.runs())[0]!.id));
@@ -340,6 +417,13 @@ describe("copying pictures", () => {
 		expect(await copied(() => press("Copy", ".ims-editor-footer"))).toMatchObject(turned);
 		if (!(await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isPhone)))
 			expect(await viaMenu($(".ims-editor-board"))).toMatchObject(turned);
+		// Obsidian sends this on an iPhone when a finger is held still, which may be the start of a drawing.
+		await browser.execute(() =>
+			document
+				.querySelector(".ims-editor-board")!
+				.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+		);
+		expect(await menuItems()).toEqual([]);
 		expect(await paths()).toEqual(before);
 	});
 });

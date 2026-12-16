@@ -228,8 +228,9 @@ class EditorModal extends Modal {
 			{ passive: false },
 		);
 		this.board.addEventListener("contextmenu", (event) => {
-			// Holding a finger still also asks for a menu, and here that can be the start of a drawing.
-			if (event.pointerType === "touch" || event.target instanceof HTMLTextAreaElement) return;
+			// Holding a finger or pen still also asks for a menu, and here that can be the start of a drawing. On an iPhone
+			// or iPad, Obsidian makes that event itself and does not say what caused it.
+			if (event.pointerType !== "mouse" || event.target instanceof HTMLTextAreaElement) return;
 			event.preventDefault();
 			new Menu()
 				.addItem((item) =>

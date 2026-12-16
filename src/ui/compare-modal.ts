@@ -64,8 +64,8 @@ export class ViewModal extends Modal {
 	private closed = false;
 	/** Where the picture is. A file that gets replaced is moved aside first, so its own path stops being true. */
 	private path: string;
-	/** Where it was before it was converted here, newest first, for when that is taken back. */
-	private earlier: string[] = [];
+	/** Where each picture converted here came from, for when that is taken back. */
+	private readonly origins = new Map<string, string>();
 	private unfollow: (() => void) | null = null;
 
 	constructor(
@@ -148,16 +148,22 @@ export class ViewModal extends Modal {
 		return {
 			edit: () => this.edit(),
 			changed: (file) => {
-				if (this.path !== path) return;
-				this.earlier.unshift(path);
-				this.show(file);
+				if (file.path !== path) this.origins.set(file.path, path);
+				if (this.path === path) this.show(file);
 			},
 		};
 	}
 
 	/** Shows the original again after a change made here was taken back. */
 	private follow(): void {
-		const file = [this.path, ...this.earlier].map((path) => this.app.vault.getFileByPath(path)).find(Boolean);
+		const { vault } = this.app;
+		let path: string | undefined = this.path;
+		while (path && !vault.getFileByPath(path)) {
+			const origin = this.origins.get(path);
+			this.origins.delete(path);
+			path = origin;
+		}
+		const file = path ? vault.getFileByPath(path) : null;
 		if (file && file !== this.file) this.show(file);
 	}
 
@@ -166,7 +172,9 @@ export class ViewModal extends Modal {
 		const at = files.findIndex(({ path }) => path === this.path);
 		const next = files[(at + by + files.length) % files.length];
 		if (!next) return;
-		this.earlier = [];
+		// The buttons are about the next picture from here on, so the last one must not be what is on screen.
+		this.stage.clear("");
+		this.stage.setMessage("Opening", true);
 		this.show(next);
 	}
 

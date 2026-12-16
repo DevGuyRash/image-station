@@ -3,6 +3,9 @@ import { canvasHolds, release } from "../canvas";
 import type ImageStation from "../main";
 import { errorText } from "./format";
 
+/** A picture on screen that is not a file in the vault. */
+export type Shown = HTMLImageElement | SVGSVGElement;
+
 /** Larger than any picture the engine opens, so nothing is scaled down. */
 const FULL_SIZE = 16_384;
 
@@ -15,10 +18,13 @@ export async function copyToClipboard(png: Promise<Blob>): Promise<void> {
 	try {
 		try {
 			await activeWindow.navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-		} catch {
+		} catch (error) {
 			// When there is no picture to copy, its own reason says more than the clipboard's.
 			await png;
-			throw new Error("The picture could not be put on the clipboard. Click in Obsidian and try again.");
+			if ((error as Error).name !== "NotAllowedError") throw error;
+			throw new Error("The picture could not be put on the clipboard. Click in Obsidian and try again.", {
+				cause: error,
+			});
 		}
 		new Notice("Copied. Paste it wherever you need it.");
 	} catch (error) {
@@ -29,26 +35,34 @@ export async function copyToClipboard(png: Promise<Blob>): Promise<void> {
 }
 
 /** Copies all of a picture in the vault, or one on screen that comes from elsewhere. One that moves stands still after. */
-export const copyPicture = (plugin: ImageStation, from: TFile | HTMLImageElement): Promise<void> =>
+export const copyPicture = (plugin: ImageStation, from: TFile | Shown): Promise<void> =>
 	copyToClipboard(pictureAsPng(plugin, from));
 
-async function pictureAsPng({ app, engine, actions }: ImageStation, from: TFile | HTMLImageElement) {
+async function pictureAsPng({ app, engine, actions }: ImageStation, from: TFile | Shown) {
 	if (from instanceof TFile) return engine.preview(await app.vault.readBinary(from), from.name, FULL_SIZE);
-	const address = from.currentSrc;
-	if (/^https?:/.test(address) && new URL(address).origin !== from.win.location.origin) {
-		const { name, bytes } = await actions.readWebPicture(address);
+	if (from.instanceOf(SVGSVGElement)) {
+		const text = new XMLSerializer().serializeToString(from);
+		return engine.preview(new TextEncoder().encode(text).buffer, "drawing.svg", FULL_SIZE);
+	}
+	try {
+		return await imageAsPng(from);
+	} catch (error) {
+		if (!(error instanceof DOMException)) throw error;
+		// A browser shows the pictures of other websites but lets nobody read them, so it has to come from there again.
+		if (!/^https?:/.test(from.currentSrc))
+			throw new Error("The app that shows this picture does not let others copy it.", { cause: error });
+		const { name, bytes } = await actions.readWebPicture(from.currentSrc);
 		return engine.preview(await bytes.arrayBuffer(), name, FULL_SIZE);
 	}
+}
+
+async function imageAsPng(from: HTMLImageElement): Promise<Blob> {
 	const canvas = createEl("canvas", { attr: { width: from.naturalWidth, height: from.naturalHeight } });
 	try {
 		const context = canvas.getContext("2d");
 		if (!context || !canvasHolds(context)) throw new Error(TOO_LARGE);
-		context.drawImage(from, 0, 0, canvas.width, canvas.height);
+		context.drawImage(from, 0, 0);
 		return await canvasAsPng(canvas);
-	} catch (error) {
-		if (error instanceof DOMException)
-			throw new Error("The app that shows this picture does not let others copy it.", { cause: error });
-		throw error;
 	} finally {
 		release(canvas);
 	}

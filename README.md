@@ -33,9 +33,9 @@ For use outside Obsidian, **Save a copy as** in the same menu makes a PDF, TIFF,
 
 ## Copy a picture
 
-Right-click a picture and choose **Copy picture**, then paste it into a chat, an email or another app. It works wherever Obsidian shows one: in a note you read or write, zoomed in, in a tab of its own, on a canvas and in the library. In a note you read, it also copies pictures from a website and drawings that another plugin shows there. While you edit the note, Obsidian's own **Copy image** copies the ones from a website.
+Right-click a picture and choose **Copy picture**, then paste it into a chat, an email or another app. It works wherever Obsidian shows one: in a note you read or write, zoomed in, in a tab of its own, on a canvas and in the library. Drawings that another plugin shows in a note, such as Excalidraw, can be copied too. In a note you read, so can pictures from a website. While you edit the note, Obsidian's own **Copy image** does that.
 
-You always get the whole picture, the right way up, even when the note shows it small. It is copied as a PNG, which every app takes, so a HEIC photo or an SVG drawing can go anywhere. A moving picture is copied as its first frame.
+You always get the whole picture, the right way up, even when the note shows it small. It is copied as a PNG, which every app takes, so a HEIC photo or an SVG drawing can go anywhere. A moving picture is copied as its first frame. Very large pictures and drawings with parts of a web page inside cannot be copied.
 
 **View picture** shows it large, with buttons to copy, convert or edit it.
 
@@ -92,7 +92,7 @@ Originals are kept for 30 days by default, in a hidden `.image-station` folder i
 
 ## Privacy
 
-Everything runs on your device. There is no account, tracking or advertising. Outside your vault, it reads only the files and folders you drop on it or paste. The only network use is when you choose to save a picture from the web, which downloads it from the address in your note. Obsidian's own rules apply when a note shows a web picture.
+Everything runs on your device. There is no account, tracking or advertising. Outside your vault, it reads only the files and folders you drop on it or paste. The only network use is when you choose to save or copy a picture from the web, which downloads it from the address in your note. Obsidian's own rules apply when a note shows a web picture.
 
 ## Limits
 

@@ -2,7 +2,7 @@ import { Menu, Notice, TFile, TFolder, type TAbstractFile } from "obsidian";
 import type { CopyFormat, OutputFormat, PictureLink, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { tidy } from "../recipe";
-import { copyPicture } from "./clipboard";
+import { copyPicture, type Shown } from "./clipboard";
 import { openEditor } from "./editor/modal";
 import { countPictures } from "./format";
 import { SizePopover } from "./size-popover";
@@ -43,6 +43,8 @@ export interface Viewer {
 export class PictureMenus {
 	/** The picture under the latest right-click, so a menu Obsidian builds can offer to size it. */
 	private pointed: PictureLink | null = null;
+	/** The same for what is there when it is not a picture from the vault, so that it can be copied. */
+	private shown: Shown | null = null;
 
 	constructor(private readonly plugin: ImageStation) {
 		const { workspace } = plugin.app;
@@ -58,6 +60,7 @@ export class PictureMenus {
 			"contextmenu",
 			(event) => {
 				this.pointed = this.plugin.display.findPicture(event.target);
+				this.shown = this.shownAt(event.target as Element);
 				if (!event.defaultPrevented) this.onRenderedMenu(event);
 			},
 			{ capture: true },
@@ -76,22 +79,41 @@ export class PictureMenus {
 		if (alone) {
 			const file = this.fileIn(alone);
 			// The zoomed picture covers everything, so there is no room for what the other choices would open.
-			if (file && !alone.closest(".lightbox")) workspace.handleLinkContextMenu(menu, file.path, "");
+			if (file && !alone.closest(".lightbox")) this.addLinkItems(menu, file, "");
 			else this.addCopyItem(menu, file ?? alone);
-		} else if (link?.element.closest(".markdown-rendered, .markdown-preview-view")) {
-			const { file, element, note } = link;
-			// Fires file-menu, which adds our items along with everyone else's.
-			if (file) workspace.handleLinkContextMenu(menu, file.path, note.path);
-			if (!file || !this.plugin.library.isPicture(file)) {
-				// From the web, or drawn by another plugin for a file of its own.
-				const image = element.instanceOf(HTMLImageElement) ? element : element.querySelector("img");
-				if (image?.naturalWidth) this.addCopyItem(menu, image);
+		} else if ((link?.element ?? this.shown)?.closest(".markdown-rendered, .markdown-preview-view")) {
+			if (link?.file) this.addLinkItems(menu, link.file, link.note.path);
+			else if (link) {
+				if (this.shown) this.addCopyItem(menu, this.shown);
+				this.addSizeItem(menu, link);
+			} else {
+				const drawing = this.shown?.closest(".internal-embed")?.getAttribute("src") ?? "";
+				workspace.handleLinkContextMenu(menu, drawing, workspace.getActiveFile()?.path ?? "");
 			}
-			if (!file) this.addSizeItem(menu, link);
 		} else return;
 		event.preventDefault();
 		event.stopPropagation();
 		menu.showAtMouseEvent(event);
+	}
+
+	/** What Obsidian and every plugin offer for a file that is linked to. They add it through file-menu, as we do. */
+	private addLinkItems(menu: Menu, file: TFile, note: string): void {
+		// Obsidian takes what follows this sign for a heading, and would offer to create a note with the rest as its name.
+		if (file.path.includes("#")) this.onFileMenu(menu, file, "link-context-menu");
+		else this.plugin.app.workspace.handleLinkContextMenu(menu, file.path, note);
+	}
+
+	/** A picture from the web, or one another plugin draws for a file of its own. Excalidraw may use shapes for that. */
+	private shownAt(target: Element): Shown | null {
+		const { pointed } = this;
+		if (pointed?.file && this.plugin.library.isPicture(pointed.file)) return null;
+		if (pointed) {
+			const { element } = pointed;
+			const image = element.instanceOf(HTMLImageElement) ? element : element.querySelector("img");
+			return image?.naturalWidth && !this.fileIn(image) ? image : null;
+		}
+		const shapes = target.closest(".image-embed")?.querySelectorAll<SVGSVGElement>("svg:not(.svg-icon)");
+		return Array.from(shapes ?? []).find((each) => each.contains(target)) ?? null;
 	}
 
 	/** The picture in the vault that an image on screen was loaded from. What follows the question mark is its age. */
@@ -108,6 +130,7 @@ export class PictureMenus {
 
 	private onFileMenu(menu: Menu, file: TAbstractFile, source: string): void {
 		const { plugin } = this;
+		if (this.shown && source === "link-context-menu") this.addCopyItem(menu, this.shown);
 		if (file instanceof TFolder) {
 			menu.addItem((item) =>
 				item
@@ -168,7 +191,7 @@ export class PictureMenus {
 		);
 	}
 
-	private addCopyItem(menu: Menu, from: TFile | HTMLImageElement): void {
+	private addCopyItem(menu: Menu, from: TFile | Shown): void {
 		menu.addItem((item) =>
 			item
 				.setSection(SECTION)
