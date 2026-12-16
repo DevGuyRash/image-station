@@ -242,15 +242,18 @@ async function fit(
 		const large = !before.animated && pixels.width * pixels.height >= 1000000;
 		const sample = large ? patches(pixels, 96) : null;
 		// Avoid compressing a whole photograph losslessly at implausibly
-		// low rates. Artwork repeats itself more than a sample can show, so
-		// it gets far more benefit of the doubt.
-		const photo = sample && !classify(sample).flat && !fewColours(sample, 3);
+		// low rates. Artwork is always worth it, because a pattern can repeat
+		// in ways that no sample shows. On a phone, soft areas of a photo
+		// look flat too and cost too much memory, so there the sample decides.
+		const flat = sample && classify(sample).flat;
 		const tryExact =
 			!sample ||
+			(flat && !mobile) ||
+			fewColours(sample, 3) ||
 			budget >= pixels.width * pixels.height ||
 			((!target || target === "webp") &&
 				(await encode(sample, "webp", 100, true)).length * pixels.width * pixels.height <=
-					(photo ? 2 : 16) * budget * sample.width * sample.height);
+					(flat ? 16 : 2) * budget * sample.width * sample.height);
 		if (!before.animated && tryExact) {
 			if (!target || target === "webp") {
 				await weigh(await encode(pixels, "webp", 100, true), "webp", pixels);
@@ -552,7 +555,7 @@ async function shrink(
 		// JPEG has no transparency and little room for camera details, so it only takes part where it loses neither.
 		const suitsJpeg =
 			!alpha && !(r.keepMetadata && ((h.exif?.length ?? 0) > 65527 || (h.xmp?.length ?? 0) > 65504));
-		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || (suitsJpeg && browserTakes(pixels))))
+		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || (suitsJpeg && (!smart || browserTakes(pixels)))))
 			await searchQuality("jpeg");
 		if (
 			can("avif") &&
@@ -572,6 +575,7 @@ async function shrink(
 		const packed = await repackJPEG(bytes, h, source, before, r, limit - 1);
 		if (packed) {
 			best = packed;
+			onFit?.(best);
 			limit = packed.bytes.length;
 		}
 	}
@@ -585,6 +589,7 @@ async function shrink(
 async function run(task: Task, mobile: boolean): Promise<Result> {
 	if (task.op === "encode") {
 		dimensions(task.pixels.width, task.pixels.height);
+		if (task.format === "avif" && !fitsAvif(task.pixels, mobile)) throw new Error(AVIF_TOO_LARGE);
 		const pixels = task.format === "jpeg" ? matte(task.pixels, "#ffffff") : task.pixels;
 		return encode(pixels, task.format, task.quality ?? 100, task.quality === null);
 	}

@@ -14,7 +14,7 @@ import { dimensions, type Bytes, type Picture, type ResponseData, type WorkerReq
 import { requireValid, png, join, string } from "./binary";
 import { orientation, withProfile, type Header } from "./container";
 import { readRare } from "./formats";
-import { transparent } from "./quality";
+import { transparent, visible } from "./quality";
 import { loadShrink, samples, encodePNG } from "./shrink";
 import { inflate } from "./wasm";
 
@@ -120,6 +120,17 @@ export async function decode(
 	return h.kind === "heic" && !h.transformed ? orient(image, rotation) : image;
 }
 async function read(b: Bytes, h: Header, colorSpace: PredefinedColorSpace) {
+	const pixels = await open(b, h, colorSpace);
+	// Android opens a large JPEG at a fraction of its size when memory is short, and says nothing.
+	if (h.kind === "jpeg" && pixels.width * pixels.height < h.width * h.height)
+		throw new Error("This picture is too large for the memory of this device. Try it on a computer.");
+	// A device that gives up on a picture can hand back nothing instead of failing. A JPEG is never see-through, and
+	// another type only has to be doubted when it is large.
+	const empty = h.kind === "jpeg" ? !pixels.data[3] : pixels.data.length > 2 ** 26 && !visible(pixels);
+	if (empty) throw new Error("This picture is too large for this device. Try it on a computer.");
+	return pixels;
+}
+async function open(b: Bytes, h: Header, colorSpace: PredefinedColorSpace) {
 	dimensions(h.width, h.height);
 	if (h.kind === "heic") return heic(b);
 	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind)) return readRare(b, h);
@@ -142,14 +153,7 @@ async function read(b: Bytes, h: Header, colorSpace: PredefinedColorSpace) {
 	const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none" });
 	try {
 		dimensions(bitmap.width, bitmap.height);
-		// Android opens a large JPEG at a fraction of its size when memory is short, and says nothing.
-		if (h.kind === "jpeg" && bitmap.width < h.width)
-			throw new Error("This picture is too large for the memory of this device. Try it on a computer.");
-		const pixels = draw(bitmap, bitmap.width, bitmap.height, colorSpace);
-		// A device that gives up on a picture this large hands back nothing instead of failing.
-		if (pixels.data.length > 2 ** 26 && pixels.data.every((value, i) => i % 4 !== 3 || !value))
-			throw new Error("This picture is too large for this device. Try it on a computer.");
-		return pixels;
+		return draw(bitmap, bitmap.width, bitmap.height, colorSpace);
 	} finally {
 		bitmap.close();
 	}

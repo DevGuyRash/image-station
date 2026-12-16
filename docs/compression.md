@@ -24,7 +24,7 @@ The floors protect detail that an easy sample might miss. AVIF gets a 20% allowa
 
 A quality number skips the threshold. A byte limit counts any camera information that will be kept. At the requested dimensions, the worker first looks for a perfect fit. It can remove details, repack an existing JPEG or try lossless WebP when the chosen type allows it. Best for each also tries PNG, including indexed colour. An exact copy that fits wins. If necessary, Best for each can try smaller palettes on untagged pictures without soft transparency.
 
-For still pictures of at least one megapixel, the size search estimates the byte rate from up to sixteen 96 × 96 patches. It skips full lossless and palette trials when the sampled lossless WebP looks far too large: twice over the budget for a detailed photo, and sixteen times for flat pictures and pictures with few colours, which repeat themselves more than a sample can show. The first full lossy encode tells the worker how to correct its estimate for the next try. Best for each also compares AVIF when the first choice misses the budget or falls below the Smallest local score and the camera settings permit it.
+For still pictures of at least one megapixel, the size search estimates the byte rate from up to sixteen 96 × 96 patches. It skips full lossless and palette trials on a detailed photo when the sampled lossless WebP looks more than twice too large. Pictures with few colours always get them, because they can repeat in ways that no sample shows. So do flat pictures, except on a phone when the sample looks more than sixteen times too large: the soft sky of a photo looks flat as well. The first full lossy encode tells the worker how to correct its estimate for the next try. Best for each also compares AVIF when the first choice misses the budget or falls below the Smallest local score and the camera settings permit it.
 
 On smaller pictures and animations the search checks the lowest quality first and then divides the remaining range in half. It compares decoded still pictures that fit and prefers the highest fitting quality for an animation. Before reducing dimensions it checks the actual file at the lowest lossy quality. Each resize starts from the original. These searches can miss a better setting, especially if the patches are unrepresentative or the encoder has irregular size steps.
 
@@ -53,7 +53,7 @@ An opened picture takes four bytes for every pixel, so what matters on a phone i
 - **An iPhone leaves a canvas over 4096 × 4096 pixels empty without an error.** Every canvas above that size is tried with one pixel first. WebP then uses the worker's encoder, which needs no canvas. JPEG and the editor refuse with an explanation.
 - **Android opens a large JPEG at a fraction of its size when memory is short.** The worker compares the size with the one in the file and refuses.
 - **AVIF stays out above 16 megapixels on a phone.** Its encoder brought the web view to 1.5 GB with a 24 megapixel photo.
-- **When a search runs out of time,** the best checked file so far is the result.
+- **When a search runs out of time, or a later try fails,** the best checked file so far is the result.
 
 Measured in the web view of an emulated Android 17 phone with 4 GB of memory, on one synthetic scene made of two photos with added grain. Memory is the highest resident size of the web view's process, sampled about six times a second, including 150 to 380 MB it held before. Times come from a fast computer, so a real phone takes longer.
 
@@ -64,7 +64,7 @@ Measured in the web view of an emulated Android 17 phone with 4 GB of memory, on
 | Under 500 KB                  | 7.3 % without a valid check, 10.5 s, 1590 MB | 7.3 %, 7.4 s, 682 MB   |
 | Longest side 1600             | refused, 550 MB                              | 7.3 %, 2.8 s, 579 MB   |
 
-Files for 8 and 12 megapixels came out with the same size and score as before. A real iPhone has not been tried: its behaviour was imitated in the worker from what WebKit documents.
+The same photo as HEIC took 4.7 s and up to 926 MB. Files for 8 and 12 megapixels came out with the same size and score as before. A real iPhone has not been tried: its behaviour was imitated in the worker from what WebKit documents.
 
 ## Copies and colour
 

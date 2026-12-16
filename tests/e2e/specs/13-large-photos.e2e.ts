@@ -4,11 +4,15 @@ import type ImageStation from "../../../src/main";
 import type { Recipe } from "../../../src/contracts";
 import { DEFAULT_RECIPE } from "../../../src/recipe";
 
-type Phone = "iphone" | "small-android" | null;
+type Phone = "iphone" | "small-android" | "old-android" | "empty" | null;
 interface Job {
 	width: number;
 	height: number;
 	wide?: boolean;
+	/** What the photo is kept as. A JPEG unless said otherwise. */
+	from?: "png";
+	/** Squares of few colors that repeat, instead of a photo. */
+	pattern?: boolean;
 	recipe?: Partial<Recipe>;
 	/** Runs out of time as soon as there is a first good file. */
 	hurry?: boolean;
@@ -44,7 +48,10 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 			}
 			// Safari draws nothing on a canvas of more than 4096 x 4096 pixels and writes PNG when asked for WebP.
 			const iphone = () => {
-				const context = OffscreenCanvasRenderingContext2D.prototype as unknown as Record<string, Function>;
+				const context = OffscreenCanvasRenderingContext2D.prototype as unknown as Record<
+					string,
+					(...args: unknown[]) => void
+				>;
 				const over = ({ canvas }: { canvas: OffscreenCanvas }) => canvas.width * canvas.height > 4096 * 4096;
 				for (const name of ["drawImage", "putImageData", "fillRect"]) {
 					const real = context[name]!;
@@ -64,12 +71,34 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 					options?: ImageBitmapOptions,
 				) => Promise<ImageBitmap>;
 				self.createImageBitmap = (async (blob: Blob, options?: ImageBitmapOptions) => {
+					if (blob.type !== "image/jpeg") return open(blob, options);
 					const { width } = await open(blob);
 					return open(blob, { ...options, resizeWidth: Math.round((width * 7) / 8) });
 				}) as typeof createImageBitmap;
 			};
+			// Without these two the worker asks the page to open pictures.
+			const oldAndroid = () => {
+				Object.assign(self, { OffscreenCanvas: undefined, createImageBitmap: undefined });
+			};
+			const empty = () => {
+				const open = self.createImageBitmap as (blob: Blob) => Promise<ImageBitmap>;
+				self.createImageBitmap = (async (blob: Blob) => {
+					const { width, height } = await open(blob);
+					const clear = new OffscreenCanvas(width, height);
+					clear.getContext("2d");
+					return open(await clear.convertToBlob());
+				}) as typeof createImageBitmap;
+			};
 			const RealWorker = window.Worker;
-			const setup = phone === "iphone" ? iphone : phone === "small-android" ? smallAndroid : null;
+			const RealImage = window.Image;
+			const setups = { iphone, "small-android": smallAndroid, "old-android": oldAndroid, empty };
+			const setup = phone && setups[phone];
+			if (phone === "old-android")
+				window.Image = class extends RealImage {
+					override get naturalWidth() {
+						return Math.round((super.naturalWidth * 7) / 8);
+					}
+				};
 			if (setup)
 				window.Worker = class extends RealWorker {
 					constructor(url: string | URL) {
@@ -89,7 +118,7 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 			};
 			try {
 				const engine = await fresh();
-				const { width, height, wide, recipe, hurry } = job;
+				const { width, height, wide, from, pattern, recipe, hurry } = job;
 				{
 					const colorSpace = wide ? "display-p3" : "srgb";
 					const canvas = new OffscreenCanvas(width, height);
@@ -110,8 +139,17 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 					tile.getContext("2d", { colorSpace })!.putImageData(grain, 0, 0);
 					context.fillStyle = context.createPattern(tile, "repeat")!;
 					context.fillRect(0, 0, width, height);
-					let photo = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.95 });
-					if (!wide) {
+					if (pattern) {
+						const square = tile.getContext("2d")!;
+						for (let i = 0; i < 1024; i++) {
+							square.fillStyle = `rgb(${((i * i * 7 + (i >> 5) * 13) % 16) * 16} 90 160)`;
+							square.fillRect((i % 32) * 8, (i >> 5) * 8, 8, 8);
+						}
+						context.fillStyle = context.createPattern(tile, "repeat")!;
+						context.fillRect(0, 0, width, height);
+					}
+					let photo = await canvas.convertToBlob({ type: `image/${from ?? "jpeg"}`, quality: 0.95 });
+					if (!wide && !from) {
 						// Leave out the color profile, the second kind of application data.
 						const bytes = new Uint8Array(await photo.arrayBuffer());
 						const kept: Uint8Array<ArrayBuffer>[] = [bytes.subarray(0, 2)];
@@ -144,7 +182,7 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 					}
 					try {
 						const chosen = { ...defaults, ...recipe };
-						const out = await engine.optimize(await photo.arrayBuffer(), "photo.jpg", chosen);
+						const out = await engine.optimize(await photo.arrayBuffer(), `photo.${from ?? "jpg"}`, chosen);
 						if (out.status !== "optimized") return { reason: out.reason };
 						{
 							const [before, after] = [await look(photo), await look(new Blob([out.bytes]))];
@@ -166,6 +204,7 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 					}
 				}
 			} finally {
+				window.Image = RealImage;
 				window.Worker = RealWorker;
 				await fresh();
 			}
@@ -222,13 +261,48 @@ describe("Large photos", () => {
 	it("fits a large photo under a size on an iPhone", async () => {
 		const recipe = { detail: "size", targetBytes: 3_000_000 } as const;
 		const outcome = await optimize("iphone", { ...PHOTO, wide: true, recipe });
-		expect(outcome).toMatchObject({ kind: "webp", size: [5712, 4284] });
+		// On a computer AVIF takes part as well.
+		expect(["webp", "avif"]).toContain(outcome.kind);
+		expect(outcome.size).toEqual([5712, 4284]);
 		expect(outcome.off).toBeLessThan(4);
 	});
 
-	it("does not take a photo that Android shrank for the whole photo", async () => {
-		const { failure } = await optimize("small-android", { width: 1600, height: 1200 });
-		expect(failure).toContain("too large for the memory of this device");
+	it("says why an iPhone leaves a large JPEG that has to stay one alone", async () => {
+		const { failure } = await optimize("iphone", { ...PHOTO, recipe: { type: "keep" } });
+		expect(failure).toContain("Try WebP or a smaller size");
+	});
+
+	for (const phone of ["small-android", "old-android"] as const)
+		it(`does not take a photo that ${phone} shrank for the whole photo`, async () => {
+			const { failure } = await optimize(phone, { width: 1600, height: 1200 });
+			expect(failure).toContain("too large for the memory of this device");
+		});
+
+	it("does not take an empty picture for the photo", async () => {
+		const { failure } = await optimize("empty", { width: 1600, height: 1200 });
+		expect(failure).toContain("too large for this device");
+	});
+
+	it("keeps a good file when a later try fails", async () => {
+		// The photo itself opens. The JPEG that a thorough search tries last comes back too small.
+		const outcome = await optimize("small-android", {
+			width: 1600,
+			height: 1200,
+			from: "png",
+			recipe: { effort: "thorough", detail: "smallest" },
+		});
+		expect(outcome).toMatchObject({ size: [1600, 1200] });
+	});
+
+	it("keeps a pattern exact under a size, however detailed each piece is", async () => {
+		const outcome = await optimize(null, {
+			width: 3840,
+			height: 2560,
+			from: "png",
+			pattern: true,
+			recipe: { detail: "size", targetBytes: 20_000, type: "webp" },
+		});
+		expect(outcome).toMatchObject({ kind: "webp", size: [3840, 2560], off: 0 });
 	});
 
 	it("keeps the AVIF encoder away from the largest photos on a phone", async () => {

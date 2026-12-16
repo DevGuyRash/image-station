@@ -21,6 +21,11 @@ export async function similarity(a: ImageData, b: ImageData) {
 	return (await assess(a, b)).score;
 }
 
+/** False when every pixel is clear. */
+export function visible({ data }: ImageData) {
+	for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+	return false;
+}
 export function transparent(image: ImageData) {
 	for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 255) return true;
 	return false;

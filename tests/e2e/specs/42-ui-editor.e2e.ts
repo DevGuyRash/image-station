@@ -551,24 +551,56 @@ describe("editing a picture", () => {
 		expect(pixels[2]).toEqual(pixels[1]);
 	});
 
-	it("says so when the device cannot draw a picture this large, as an iPhone does", async () => {
-		await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
-		const before = await digest("photo.png");
-		const message = await withPlugin(async (plugin) => {
-			const context = CanvasRenderingContext2D.prototype;
-			const { fillRect } = context;
-			context.fillRect = function (...box) {
-				if (this.canvas.width * this.canvas.height <= 4096 * 4096) fillRect.apply(this, box);
-			};
-			try {
-				await plugin.edit(plugin.app.vault.getFileByPath("photo.png")!);
-			} finally {
-				context.fillRect = fillRect;
-			}
-			return [...document.querySelectorAll(".notice")].map((notice) => notice.textContent).join();
+	describe("on a device that leaves a large canvas empty, as an iPhone does", () => {
+		const limited = (on: boolean) =>
+			browser.execute((on) => {
+				const context = CanvasRenderingContext2D.prototype as unknown as Record<
+					string,
+					((...args: unknown[]) => void) & { real?: (...args: unknown[]) => void }
+				>;
+				for (const name of ["fillRect", "fill", "drawImage", "putImageData"]) {
+					const real = context[name]!.real ?? context[name]!;
+					if (!on) {
+						context[name] = real;
+						continue;
+					}
+					context[name] = Object.assign(
+						function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+							if (this.canvas.width * this.canvas.height <= 4096 * 4096) real.apply(this, args);
+						},
+						{ real },
+					);
+				}
+			}, on);
+		beforeEach(() => limited(true));
+		afterEach(() => limited(false));
+		const notices = () =>
+			browser.execute(() => [...document.querySelectorAll(".notice")].map((notice) => notice.textContent).join());
+
+		it("does not open a picture that is too large", async () => {
+			await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
+			const before = await digest("photo.png");
+			await withPlugin((plugin) => plugin.edit(plugin.app.vault.getFileByPath("photo.png")!));
+			expect(await notices()).toContain("too large to edit on this device");
+			expect(await $(".ims-editor").isExisting()).toBe(false);
+			expect(await digest("photo.png")).toBe(before);
 		});
-		expect(message).toContain("too large to edit on this device");
-		expect(await $(".ims-editor").isExisting()).toBe(false);
-		expect(await digest("photo.png")).toBe(before);
+
+		it("does not save a picture that grew too large while it was edited", async () => {
+			await paint("photo.png", 4032, 3024, [["#808080", 0, 0, 4032, 3024]]);
+			const before = await digest("photo.png");
+			await openEditor("photo.png");
+			await tool("border");
+			await slide("Border", 10);
+			await press("Save", ".ims-editor");
+			await browser.waitUntil(async () => (await notices()).includes("too large for this device"));
+			expect(await digest("photo.png")).toBe(before);
+			// The editor is still there, and a border that fits is saved.
+			await slide("Border", 4);
+			await save();
+			const { size, pixels } = await look("photo.png", [[2000, 1500]]);
+			expect(size[0]).toBeGreaterThan(4032);
+			expect(pixels[0]).toEqual([128, 128, 128, 255]);
+		});
 	});
 });
