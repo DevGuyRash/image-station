@@ -1,4 +1,4 @@
-import { PICTURE_NAME } from "../pictures";
+import { isSaved, PICTURE_NAME } from "../pictures";
 
 export interface Link {
 	from: number;
@@ -49,7 +49,7 @@ export function links(text: string, canvas = false): Link[] {
 						/^(?:property|wiki)$/.test(kind) ||
 						/^https?:\/\/(?:[\w.-]+\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(target)) &&
 					!PICTURE_NAME.test(target.split("?")[0]!)
-				: !PICTURE_NAME.test(target) || /^[a-z]+:/i.test(target))
+				: !isSaved(target) || /^[a-z]+:/i.test(target))
 		)
 			return;
 		const from = start + value.indexOf(raw);
@@ -69,7 +69,7 @@ export function links(text: string, canvas = false): Link[] {
 			at.push(offset + raw.length);
 			if (m[1] === "text")
 				for (const link of links(value)) found.push({ ...link, from: at[link.from]!, to: at[link.to]! });
-			else if (PICTURE_NAME.test(value))
+			else if (isSaved(value))
 				found.push({ from: at[0]!, to: at.at(-1)!, raw: value, target: value, kind: "canvas", web: false });
 		}
 		return found;

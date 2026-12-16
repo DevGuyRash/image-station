@@ -5,7 +5,9 @@ import {
 	boxBetween,
 	cornersOf,
 	grown,
+	middleOf,
 	pivot,
+	spin,
 	type Box,
 	type Point,
 	type Size,
@@ -26,8 +28,14 @@ interface Common {
 }
 export type PenMark = Common & { tool: "pen"; marker: boolean; points: readonly Point[] };
 export type ArrowMark = Common & { tool: "arrow"; ends: ArrowEnds; from: Point; to: Point };
-export type ShapeMark = Common & { tool: "shape"; shape: ShapeKind; fill: ShapeFill; from: Point; to: Point };
-export type CoverMark = Common & { tool: "cover"; how: CoverKind; from: Point; to: Point };
+/** A box between two corners, turned around its own middle by `lean` degrees. */
+interface Area {
+	from: Point;
+	to: Point;
+	lean: number;
+}
+export type ShapeMark = Common & Area & { tool: "shape"; shape: ShapeKind; fill: ShapeFill };
+export type CoverMark = Common & Area & { tool: "cover"; how: CoverKind };
 export type TextMark = Common & { tool: "text"; look: TextLook; at: Point; text: string; upright: Turn };
 export type StepMark = Common & { tool: "step"; at: Point; number: number; upright: Turn };
 export type Mark = PenMark | ArrowMark | ShapeMark | CoverMark | TextMark | StepMark;
@@ -59,9 +67,9 @@ export function boundsOfMark(mark: Mark): Box {
 		case "arrow":
 			return grown(boxBetween(mark.from, mark.to), mark.ends === "none" ? mark.size / 2 : mark.size * 1.6);
 		case "shape":
-			return grown(boxBetween(mark.from, mark.to), mark.size / 2);
+			return grown(around(cornersOfArea(mark)), mark.size / 2);
 		case "cover":
-			return boxBetween(mark.from, mark.to);
+			return around(cornersOfArea(mark));
 		case "step":
 			return grown({ ...mark.at, width: 0, height: 0 }, stepRadius(mark.size));
 		case "text": {
@@ -76,6 +84,29 @@ export function boundsOfMark(mark: Mark): Box {
 	}
 }
 
+/** Clockwise from the corner that is top left before it leans. */
+export function cornersOfArea({ from, to, lean }: Area): Point[] {
+	const box = boxBetween(from, to);
+	return cornersOf(box).map((corner) => spin(corner, middleOf(box), lean));
+}
+
+/** The same area with one corner pulled to `point` while the opposite one, `fixed`, stays where it is. */
+export function stretched<Kind extends Area>(area: Kind, fixed: Point, point: Point, even: boolean): Kind {
+	const { lean } = area;
+	const level = spin(point, fixed, -lean);
+	const far = even ? square(fixed, level) : level;
+	const middle = middleOf(boxBetween(fixed, far));
+	const placed = spin(middle, fixed, lean);
+	const shift = ({ x, y }: Point) => ({ x: x + placed.x - middle.x, y: y + placed.y - middle.y });
+	return { ...area, from: shift(fixed), to: shift(far) };
+}
+
+/** As wide as it is high. */
+export function square(from: Point, to: Point): Point {
+	const side = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+	return { x: from.x + (to.x < from.x ? -side : side), y: from.y + (to.y < from.y ? -side : side) };
+}
+
 export function moveMark(mark: Mark, by: Point): Mark {
 	const shift = ({ x, y }: Point) => ({ x: x + by.x, y: y + by.y });
 	if ("points" in mark) return { ...mark, points: mark.points.map(shift) };
@@ -83,15 +114,18 @@ export function moveMark(mark: Mark, by: Point): Mark {
 	return { ...mark, from: shift(mark.from), to: shift(mark.to) };
 }
 
-/** Takes a mark along when the picture is straightened. Boxes and words stay level, lines turn. */
+/**
+ * Takes a mark along when the picture is straightened. Only words and numbers stay upright. Anything else keeps
+ * lying on exactly what it was drawn on: a cover that stayed level would let the ends of a name show again.
+ */
 export function pivotMark(mark: Mark, degrees: number, size: Size): Mark {
 	if ("points" in mark) return { ...mark, points: mark.points.map((point) => pivot(point, degrees, size)) };
 	if (mark.tool === "arrow")
 		return { ...mark, from: pivot(mark.from, degrees, size), to: pivot(mark.to, degrees, size) };
-	const { x, y, width, height } = boundsOfMark(mark);
-	const middle = { x: x + width / 2, y: y + height / 2 };
+	const middle = middleOf(boundsOfMark(mark));
 	const next = pivot(middle, degrees, size);
-	return moveMark(mark, { x: next.x - middle.x, y: next.y - middle.y });
+	const moved = moveMark(mark, { x: next.x - middle.x, y: next.y - middle.y });
+	return "lean" in moved ? { ...moved, lean: moved.lean + degrees } : moved;
 }
 
 function toSegment(point: Point, a: Point, b: Point): number {
@@ -110,9 +144,22 @@ export function touches(mark: Mark, point: Point, slack: number): boolean {
 			(each, index) => toSegment(point, mark.points[index - 1] ?? each, each) <= mark.size / 2 + slack,
 		);
 	if (mark.tool === "arrow") return toSegment(point, mark.from, mark.to) <= mark.size + slack;
-	if (!within(grown(boundsOfMark(mark), slack))) return false;
+	if (!("lean" in mark)) return within(grown(boundsOfMark(mark), slack));
+	const box = boxBetween(mark.from, mark.to);
+	const { x, y } = spin(point, middleOf(box), -mark.lean);
+	const inside = (by: number) =>
+		x >= box.x - by && y >= box.y - by && x <= box.x + box.width + by && y <= box.y + box.height + by;
+	const edge = mark.tool === "shape" ? mark.size / 2 : 0;
 	// An empty frame is only its edge, so that what is inside it can still be reached.
-	return mark.tool !== "shape" || mark.fill !== "outline" || !within(grown(boundsOfMark(mark), -mark.size - slack));
+	return inside(edge + slack) && (mark.tool === "cover" || mark.fill !== "outline" || !inside(-edge - slack));
+}
+
+/** Turns the canvas, so that an area can be drawn as if it were level. */
+function lean(context: CanvasRenderingContext2D, { from, to, lean: degrees }: Area): void {
+	const { x, y } = middleOf(boxBetween(from, to));
+	context.translate(x, y);
+	context.rotate((degrees * Math.PI) / 180);
+	context.translate(-x, -y);
 }
 
 export function drawMark(context: CanvasRenderingContext2D, mark: Mark): void {
@@ -127,6 +174,7 @@ export function drawMark(context: CanvasRenderingContext2D, mark: Mark): void {
 	else if (mark.tool === "shape") drawShape(context, mark);
 	else if (mark.tool === "cover") {
 		const { x, y, width, height } = boxBetween(mark.from, mark.to);
+		lean(context, mark);
 		context.fillRect(x, y, width, height);
 	} else {
 		const [a, b, c, d] = mark.upright;
@@ -207,9 +255,12 @@ export function drawSpotlights(context: CanvasRenderingContext2D, marks: readonl
 		context.rect(area.x, area.y, area.width, area.height);
 		// A circle would otherwise be joined to the corner of the area by a line.
 		const { x, y, width, height } = boxBetween(mark.from, mark.to);
+		const level = context.getTransform();
+		lean(context, mark);
 		context.moveTo(x + width, y + height / 2);
 		shapePath(context, mark);
 		context.clip("evenodd");
+		context.setTransform(level);
 	}
 	// Clear parts of the picture stay clear.
 	context.globalCompositeOperation = "source-atop";
@@ -221,6 +272,7 @@ export function drawSpotlights(context: CanvasRenderingContext2D, marks: readonl
 function drawShape(context: CanvasRenderingContext2D, mark: ShapeMark): void {
 	const { shape, fill } = mark;
 	if (fill === "spotlight") return;
+	lean(context, mark);
 	context.beginPath();
 	if (shape === "box") context.lineJoin = "miter";
 	shapePath(context, mark);

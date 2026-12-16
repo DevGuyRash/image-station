@@ -152,6 +152,7 @@ test("a click inside an empty frame reaches what is behind it, and a filled one 
 		tool: "shape",
 		shape: "box",
 		fill: "outline",
+		lean: 0,
 		from: { x: 100, y: 100 },
 		to: { x: 0, y: 0 },
 	};

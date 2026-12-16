@@ -1,6 +1,6 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
-import { chooseMenuItem, createNote, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
+import { chooseMenuItem, createNote, loudTheme, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
 
 type Rect = [color: string, x: number, y: number, width: number, height: number];
 type Spot = [x: number, y: number];
@@ -33,9 +33,11 @@ const look = (path: string, spots: Spot[] = []) =>
 			context.drawImage(bitmap, 0, 0);
 			const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
 			let clear = 0;
+			let red = 0;
 			const ink = { left: bitmap.width, top: bitmap.height, right: 0, bottom: 0 };
 			for (let i = 0; i < data.length; i += 4) {
 				if (data[i + 3]! < 255) clear++;
+				if (data[i]! > data[i + 1]! + 40 && data[i]! > data[i + 2]! + 40) red++;
 				if (data[i]! + data[i + 1]! + data[i + 2]! > 380) continue;
 				const x = (i / 4) % bitmap.width;
 				const y = Math.floor(i / 4 / bitmap.width);
@@ -48,6 +50,7 @@ const look = (path: string, spots: Spot[] = []) =>
 				size: [bitmap.width, bitmap.height],
 				pixels: at.map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data)),
 				clear,
+				red,
 				/** The box around everything dark. */
 				ink,
 			};
@@ -94,6 +97,9 @@ async function stroke(...points: Spot[]): Promise<void> {
 	for (const spot of rest) action.move({ ...spot, duration: 60 });
 	await action.up().perform();
 }
+
+/** The box for words takes the keyboard a moment after it appears. */
+const typing = () => browser.waitUntil(() => $(".ims-editor-text").isFocused());
 
 async function save(button = "Save"): Promise<void> {
 	await press(button, ".ims-editor");
@@ -176,6 +182,108 @@ describe("editing a picture", () => {
 		expect(pixels).toEqual([[221, 221, 221, 255], BLACK]);
 	});
 
+	it("goes on hiding all of what was covered when the picture is straightened afterwards", async () => {
+		await paint("a.png", 800, 600, [
+			["#ffffff", 0, 0, 800, 600],
+			["#e00000", 200, 290, 400, 20],
+		]);
+		expect((await look("a.png")).red).toBe(8000);
+		await openEditor("a.png");
+		await tool("cover");
+		await choose("solid");
+		await swatch("Black");
+		await stroke([0.24, 0.47], [0.76, 0.53]);
+		await tool("crop");
+		await slide("Tilt", 10);
+		await save();
+		const { red, ink } = await look("a.png");
+		expect(red).toBe(0);
+		// It leans with the picture: 416 by 36 at 10 degrees is about 416 by 108.
+		expect(ink.right - ink.left).toBeGreaterThan(400);
+		expect(Math.abs(ink.bottom - ink.top - 108)).toBeLessThan(6);
+	});
+
+	it("covers something up without a mouse", async () => {
+		await paint("a.png", 800, 600, [
+			["#ffffff", 0, 0, 800, 600],
+			["#e00000", 420, 310, 60, 30],
+		]);
+		await openEditor("a.png");
+		await browser.keys("h");
+		await swatch("Black");
+		await browser.execute(() => document.querySelector<HTMLElement>(".ims-editor-board")!.focus());
+		await browser.keys("ArrowRight");
+		await expect($(".ims-editor-cross")).toBeDisplayed();
+		await browser.keys("Enter");
+		await expect($(".ims-editor-spoken")).toHaveText(expect.stringContaining("Cover up"));
+		await browser.keys(["Alt", "Shift", "ArrowRight"]);
+		await browser.keys(["Alt", "ArrowDown"]);
+		const said = await $(".ims-editor-spoken").getProperty("textContent");
+		const [width, height, left, top] = String(said).match(/\d+/g)!.map(Number) as [number, number, number, number];
+		await press("Save", ".ims-editor");
+		await browser.waitUntil(async () => (await look("a.png")).red === 0);
+		const { ink } = await look("a.png");
+		for (const [found, wanted] of [
+			[ink.left, left],
+			[ink.top, top],
+			[ink.right + 1 - ink.left, width],
+			[ink.bottom + 1 - ink.top, height],
+		] as const)
+			expect(Math.abs(found - wanted)).toBeLessThanOrEqual(1);
+	});
+
+	it("saves the type that was chosen when Save was pressed", async () => {
+		await paint("a.png", 80, 60, [["#ffffff", 0, 0, 80, 60]]);
+		await openEditor("a.png");
+		await withPlugin((plugin) => {
+			const { engine } = plugin;
+			const encode = engine.encode.bind(engine);
+			const gate = new Promise<void>((open) => Object.assign(window, { openGate: open }));
+			engine.encode = async (...args) => {
+				engine.encode = encode;
+				const bytes = await encode(...args);
+				await gate;
+				return bytes;
+			};
+		});
+		await press("Right", ".ims-editor-panel");
+		await press("Save", ".ims-editor");
+		await expect($(".ims-editor-message")).toHaveText("Saving");
+		expect(await $(".ims-editor .modal-content").getProperty("inert")).toBe(true);
+		await browser.execute(() => document.querySelector<HTMLElement>(".ims-editor-footer .ims-picker")!.click());
+		await chooseMenuItem("WebP");
+		await browser.execute(() => (window as unknown as { openGate(): void }).openGate());
+		await $(".ims-editor").waitForExist({ reverse: true });
+		expect((await paths()).filter((path) => path.startsWith("a."))).toEqual(["a.png"]);
+		expect((await look("a.png")).size).toEqual([60, 80]);
+	});
+
+	it("shows its colors and the chosen tool under a theme that paints every button alike", async () => {
+		await paint("a.png", 80, 60, [["#ffffff", 0, 0, 80, 60]]);
+		await loudTheme(true);
+		try {
+			await openEditor("a.png");
+			await tool("arrow");
+			const { swatches, tools, moving } = await browser.execute(() => {
+				const fills = (selector: string) =>
+					Array.from(document.querySelectorAll(selector), (each) => getComputedStyle(each).backgroundColor);
+				return {
+					swatches: fills(".ims-swatch"),
+					tools: [...fills(".ims-rail-tool.is-chosen"), ...fills(".ims-rail-tool:not(.is-chosen)")],
+					moving: Array.from(
+						document.querySelectorAll(".ims-swatch, .ims-rail-tool"),
+						(each) => getComputedStyle(each).animationName,
+					).filter((name) => name !== "none"),
+				};
+			});
+			expect(new Set(swatches).size).toBe(9);
+			expect(tools.slice(1)).not.toContain(tools[0]);
+			expect(moving).toEqual([]);
+		} finally {
+			await loudTheme(false);
+		}
+	});
+
 	it("keeps words upright and where they were typed on a turned picture", async () => {
 		await paint("page.png", 800, 600, [["#ffffff", 0, 0, 800, 600]]);
 		await openEditor("page.png");
@@ -183,7 +291,7 @@ describe("editing a picture", () => {
 		await tool("text");
 		await swatch("Black");
 		await stroke([0.1, 0.5]);
-		await $(".ims-editor-text").waitForDisplayed();
+		await typing();
 		await browser.keys("A long line".split(""));
 		await browser.keys(["Control", "Enter"]);
 		await save();
@@ -205,6 +313,7 @@ describe("editing a picture", () => {
 		await tool("text");
 		await swatch("Black");
 		await stroke([0.2, 0.6]);
+		await typing();
 		await browser.keys("Hi".split(""));
 		await tool("move");
 		await drawn();
@@ -212,7 +321,7 @@ describe("editing a picture", () => {
 		const { width, height } = await origin.getSize();
 		const spot = { origin, x: Math.round(-0.29 * width), y: Math.round(0.13 * height) };
 		await browser.action("pointer").move(spot).down().up().pause(30).down().up().perform();
-		await $(".ims-editor-text").waitForDisplayed();
+		await typing();
 		expect(await $(".ims-editor-text").getValue()).toBe("Hi");
 		await browser.keys(["Control", "a"]);
 		await browser.keys("Much longer words".split(""));

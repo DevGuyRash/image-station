@@ -34,12 +34,19 @@ export function rotation(degrees: number): Turn {
 	return [cos, sin, -sin, cos];
 }
 
-/** Turns a point around the middle of the picture. */
-export function pivot(point: Point, degrees: number, { width, height }: Size): Point {
+export function spin(point: Point, middle: Point, degrees: number): Point {
 	if (!degrees) return point;
-	const middle = { x: width / 2, y: height / 2 };
 	const turned = apply(rotation(degrees), { x: point.x - middle.x, y: point.y - middle.y });
 	return { x: turned.x + middle.x, y: turned.y + middle.y };
+}
+
+/** Turns a point around the middle of the picture. */
+export function pivot(point: Point, degrees: number, { width, height }: Size): Point {
+	return spin(point, { x: width / 2, y: height / 2 }, degrees);
+}
+
+export function middleOf({ x, y, width, height }: Box): Point {
+	return { x: x + width / 2, y: y + height / 2 };
 }
 
 export function boxBetween(a: Point, b: Point): Box {

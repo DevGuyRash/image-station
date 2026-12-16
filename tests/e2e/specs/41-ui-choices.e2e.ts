@@ -1,7 +1,7 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
 import { formatBytes } from "../../../src/ui/format";
-import { createNote, createPicture, digest, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
+import { createNote, createPicture, digest, loudTheme, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
 
 const row = (name: string) =>
 	$(`//*[contains(@class,"ims-row") and @role="option"][.//*[contains(@class,"ims-row-name") and text()="${name}"]]`);
@@ -258,12 +258,7 @@ describe("choosing what happens to pictures", () => {
 	it("keeps the chosen option apart from the others under a theme that paints every button alike", async () => {
 		await createPicture("a.png", 300, 200);
 		await optimizeAll();
-		await browser.execute(() => {
-			const style = document.head.createEl("style", { attr: { id: "loud-theme" } });
-			style.textContent = `body button:not(.clickable-icon, [aria-label="Sticker"]):not(.markdown-rendered button.copy, .x .y) {
-				background: rgb(1, 2, 3); color: rgb(4, 5, 6); animation: loud 1s infinite; }
-				@keyframes loud { to { opacity: 0.2; } }`;
-		});
+		await loudTheme(true);
 		try {
 			await choose("highest");
 			const look = await browser.execute(() =>
@@ -288,7 +283,7 @@ describe("choosing what happens to pictures", () => {
 			}
 			expect(on[0]!.color).not.toBe(on[0]!.backgroundColor);
 		} finally {
-			await browser.execute(() => document.getElementById("loud-theme")?.remove());
+			await loudTheme(false);
 		}
 	});
 
@@ -384,6 +379,19 @@ describe("choosing what happens to pictures", () => {
 			await plugin.putBack(run!.id);
 		});
 		expect((await paths()).filter((path) => path.endsWith(".pdf"))).toEqual([]);
+		// A note that shows the PDF keeps it, and more pictures than fit in memory are refused before they are read.
+		const refused = await withPlugin(async (plugin) => {
+			const { app, history } = plugin;
+			const file = app.vault.getFileByPath("photo.png")!;
+			await plugin.copyAs([file], "pdf");
+			await app.vault.create("Scan.md", "![[photo.pdf]]\n");
+			const [run] = await history.runs();
+			await plugin.putBack(run!.id);
+			const copying = plugin.actions.copyAs([{ ...file, stat: { ...file.stat, size: 1e9 } } as never], "pdf");
+			return copying.then(() => "", String);
+		});
+		expect(await paths()).toContain("photo.pdf");
+		expect(refused).toContain("picture");
 		// Types Obsidian cannot draw still show up, and can be looked at and edited.
 		await withPlugin((plugin) => plugin.view(plugin.app.vault.getFileByPath("photo.jxl")!));
 		const shown = $(".ims-wide-modal .ims-stage img");

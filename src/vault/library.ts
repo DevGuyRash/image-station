@@ -1,6 +1,6 @@
 import { MarkdownView, TFile, type Plugin } from "obsidian";
 import type { Library, LibraryReport, SettingsSource } from "../contracts";
-import { PICTURE_NAME } from "../pictures";
+import { isSaved, PICTURE_NAME } from "../pictures";
 import { folder, links, relativePath, type Link } from "./links";
 
 export async function hash(bytes: ArrayBuffer) {
@@ -95,7 +95,7 @@ export class Catalog implements Library {
 		const unknown = new Map<string, number>();
 		const cache = this.app.metadataCache;
 		for (const [path, count] of Object.entries(cache.resolvedLinks[file.path] ?? {})) {
-			if (!PICTURE_NAME.test(path)) continue;
+			if (!isSaved(path)) continue;
 			const missing = count - refs.filter((r) => r.path === path).length;
 			if (missing > 0) unknown.set(path, missing);
 		}
@@ -107,7 +107,7 @@ export class Catalog implements Library {
 					end = ref.position.end.offset;
 				if (text.slice(start, end) !== ref.original) continue;
 				const target = ref.link.split("#")[0]!;
-				if (!PICTURE_NAME.test(target)) continue;
+				if (!isSaved(target)) continue;
 				const path = cache.getFirstLinkpathDest(target, file.path)?.path;
 				if (path && !refs.some((r) => r.path === path && r.from >= start && r.to <= end))
 					unknown.set(path, Math.max(1, unknown.get(path) ?? 0));

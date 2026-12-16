@@ -45,10 +45,10 @@ export class SaveBar {
 		private readonly bar: HTMLElement,
 		private readonly plugin: ImageStation,
 		private readonly painter: Painter,
-		private readonly source: { file: TFile; vector: boolean; bytes: number },
+		private readonly source: { file: TFile; apart: string | null; bytes: number },
 		private readonly save: (asCopy: boolean) => void,
 	) {
-		this.format = source.vector ? "png" : (STILLS[source.file.extension.toLowerCase()] ?? "webp");
+		this.format = source.apart ? "png" : (STILLS[source.file.extension.toLowerCase()] ?? "webp");
 		if (this.format === "png") this.keep = "all";
 		this.render();
 	}
@@ -138,7 +138,7 @@ export class SaveBar {
 				({ length }) => {
 					if (signal.aborted) return;
 					this.weight.setText(formatBytes(length));
-					if (!this.source.vector) renderChange(this.weight, this.source.bytes, length);
+					if (!this.source.apart) renderChange(this.weight, this.source.bytes, length);
 				},
 				() => !signal.aborted && this.weight.empty(),
 			);
@@ -171,11 +171,7 @@ export class SaveBar {
 				);
 			this.weight = type.createDiv({ cls: "ims-editor-weight", attr: { role: "status" } });
 			const row = bar.createDiv({ cls: "ims-editor-buttons" });
-			if (source.vector)
-				row.createSpan({
-					cls: "ims-row-note",
-					text: "An SVG is a drawing, so the edited version is saved as a separate picture.",
-				});
+			if (source.apart) row.createSpan({ cls: "ims-row-note", text: source.apart });
 			actionButton(
 				row,
 				{
@@ -191,12 +187,12 @@ export class SaveBar {
 					icon: "copy-plus",
 					text: "Save a copy",
 					detail: "Keeps the picture as it was and saves this next to it.",
-					cls: source.vector ? "mod-cta" : "",
+					cls: source.apart ? "mod-cta" : "",
 				},
 				() => this.save(true),
 			);
 			this.buttons = [copy];
-			if (source.vector) return;
+			if (source.apart) return;
 			const detail = `Every note shows the edited picture. ${wayBack(this.plugin.settings)}`;
 			const save = actionButton(row, { icon: "check", text: "Save", detail, cls: "mod-cta" }, () =>
 				this.save(false),

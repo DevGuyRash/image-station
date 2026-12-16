@@ -354,8 +354,10 @@ function swatches(row: HTMLElement, chosen: string | null, choose: (color: strin
 	own.toggleClass("is-chosen", chosen !== null && !COLORS.some(([color]) => color === chosen));
 	tip(own, "Pick any color.", "Your own color");
 	const picker = new ColorComponent(own).setValue(chosen ?? "#888888");
+	const input = own.querySelector("input");
+	input?.setAttribute("aria-label", "Your own color");
 	// The picker reports every step of a drag. Only the last one counts.
-	own.querySelector("input")?.addEventListener("change", () => choose(picker.getValue()));
+	input?.addEventListener("change", () => choose(picker.getValue()));
 }
 
 function renderBorder(panel: HTMLElement, desk: Desk): void {

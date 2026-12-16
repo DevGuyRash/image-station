@@ -1,5 +1,5 @@
 import { Modal, Notice, setIcon, type TFile } from "obsidian";
-import type { Tone } from "../../contracts";
+import type { PictureKind, Tone } from "../../contracts";
 import type ImageStation from "../../main";
 import { icon, redraw, tip } from "../controls";
 import { confirm } from "../dialogs";
@@ -8,7 +8,7 @@ import {
 	apply,
 	around,
 	boundsOf,
-	boxBetween,
+	middleOf,
 	cornersOf,
 	inverse,
 	pivot,
@@ -18,7 +18,18 @@ import {
 	type Size,
 } from "./geometry";
 import { draggedCrop, movedCrop } from "./crop";
-import { boundsOfMark, moveMark, textSize, touches, type Mark, type TextMark } from "./marks";
+import {
+	boundsOfMark,
+	cornersOfArea,
+	moveMark,
+	square,
+	stretched,
+	textSize,
+	touches,
+	type Mark,
+	type MarkTool,
+	type TextMark,
+} from "./marks";
 import { Painter } from "./painter";
 import { markSize, renderPanel, type Desk } from "./panel";
 import { SaveBar } from "./save-bar";
@@ -33,10 +44,17 @@ import {
 	withoutMark,
 	type EditState,
 } from "./state";
-import { COLORS, CROPS, isDrawing, TOOLS, type Style, type Tool } from "./tools";
+import { COLORS, CROPS, isDrawing, toolInfo, TOOLS, type Style, type Tool } from "./tools";
 import { Viewport } from "./viewport";
 
 const CROP_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+/** What a key returns when it has nothing to do here, so that Obsidian or the browser may use it. */
+const KEY_UNUSED = Symbol();
+const KEYS =
+	"The picture. Arrow keys move the place to draw at, the crop, or what is selected. " +
+	"With Alt they change its size, and with Shift they go further. Enter draws, and with the Move tool it picks up " +
+	"one drawn thing after another.";
+
 const CORNER_HANDLES = ["nw", "ne", "se", "sw"] as const;
 type Corner = (typeof CORNER_HANDLES)[number];
 
@@ -50,6 +68,14 @@ let lastStyle: Style = {
 	fill: "outline",
 	look: "outline",
 	how: "solid",
+};
+
+/** Files that hold more than one flat picture can show. They stay, and the edited picture goes next to them. */
+const APART: Partial<Record<PictureKind, string>> = {
+	svg: "An SVG is a drawing, so the edited version is saved as a separate picture.",
+	psd: "A PSD can hold layers, so the edited version is saved as a separate picture.",
+	hdr: "An HDR holds more light than a screen shows, so the edited version is saved as a separate picture.",
+	exr: "An EXR holds more light than a screen shows, so the edited version is saved as a separate picture.",
 };
 
 /** Opens the editor, or says why this picture cannot be edited. */
@@ -73,7 +99,7 @@ export async function openEditor(plugin: ImageStation, file: TFile): Promise<voi
 		} finally {
 			URL.revokeObjectURL(url);
 		}
-		new EditorModal(plugin, file, image, info.kind === "svg", bytes).open();
+		new EditorModal(plugin, file, image, APART[info.kind] ?? null, bytes).open();
 	} catch (error) {
 		new Notice(errorText(error), 10_000);
 	}
@@ -106,7 +132,9 @@ class EditorModal extends Modal {
 	private canvas!: HTMLCanvasElement;
 	private cropBox!: HTMLElement;
 	private markBox!: HTMLElement;
+	private crossHair!: HTMLElement;
 	private message!: HTMLElement;
+	private spoken!: HTMLElement;
 	private zoomLabel!: HTMLButtonElement;
 	private undoButton!: HTMLButtonElement;
 	private redoButton!: HTMLButtonElement;
@@ -120,6 +148,8 @@ class EditorModal extends Modal {
 	private drag: Drag | null = null;
 	private lastTap: { at: Point; time: number } | null = null;
 	private spaceHeld = false;
+	/** Where the keyboard draws next. Null while the pointer does the work. */
+	private cursor: Point | null = null;
 	private typing: { finish(keep: boolean): void; place(): void } | null = null;
 
 	private nextId = 1;
@@ -129,7 +159,7 @@ class EditorModal extends Modal {
 		private readonly plugin: ImageStation,
 		private readonly file: TFile,
 		source: HTMLImageElement,
-		private readonly vector: boolean,
+		private readonly apart: string | null,
 		private readonly opened: ArrayBuffer,
 	) {
 		super(plugin.app);
@@ -148,7 +178,10 @@ class EditorModal extends Modal {
 			cls: "ims-editor-rail",
 			attr: { role: "toolbar", "aria-label": "Editing tools", "aria-orientation": "vertical" },
 		});
-		this.board = desk.createDiv({ cls: "ims-editor-board", attr: { tabindex: "-1" } });
+		this.board = desk.createDiv({
+			cls: "ims-editor-board",
+			attr: { tabindex: "0", role: "application", "aria-label": KEYS },
+		});
 		this.view = new Viewport(this.board, () => ({ state: this.state, region: this.region }));
 		this.paper = this.board.createDiv({ cls: "ims-editor-paper" });
 		this.canvas = this.board.createEl("canvas", { cls: "ims-editor-canvas" });
@@ -156,10 +189,12 @@ class EditorModal extends Modal {
 		for (const handle of CROP_HANDLES)
 			this.cropBox.createDiv({ cls: `ims-crop-handle is-${handle}`, attr: { "data-handle": handle } });
 		this.markBox = this.board.createDiv({ cls: "ims-mark-box ims-hidden" });
+		this.crossHair = this.board.createDiv({ cls: "ims-editor-cross ims-hidden" });
 		this.message = this.board.createDiv({ cls: "ims-editor-message ims-hidden", attr: { role: "status" } });
+		this.spoken = contentEl.createDiv({ cls: "ims-editor-spoken", attr: { role: "status" } });
 		this.panel = desk.createDiv({ cls: "ims-editor-panel" });
-		const { plugin, painter, file, vector, opened } = this;
-		const source = { file, vector, bytes: opened.byteLength };
+		const { plugin, painter, file, apart, opened } = this;
+		const source = { file, apart, bytes: opened.byteLength };
 		this.saveBar = new SaveBar(
 			contentEl.createDiv({ cls: "ims-editor-footer" }),
 			plugin,
@@ -267,6 +302,7 @@ class EditorModal extends Modal {
 		this.typing?.finish(true);
 		this.tool = tool;
 		this.selectedId = null;
+		this.cursor = null;
 		this.showTool();
 		this.renderPanel();
 		if (this.view.fitted) this.fit();
@@ -343,7 +379,7 @@ class EditorModal extends Modal {
 			this.cropShape = "any";
 			this.commit({
 				...this.state,
-				crop: reach(middleOf(box), box, this.size, this.state.tilt),
+				crop: reach({ ...middleOf(box), width: 1, height: 1 }, box, this.size, this.state.tilt),
 				outputWidth: null,
 			});
 		});
@@ -386,6 +422,9 @@ class EditorModal extends Modal {
 			this.cropBox.toggleClass("ims-hidden", !cropping);
 			if (cropping) this.put(this.cropBox, this.state.crop);
 			this.paintSelection();
+			const { cursor } = this;
+			this.crossHair.toggleClass("ims-hidden", !cursor || this.selected !== null);
+			if (cursor) this.put(this.crossHair, { ...cursor, width: 0, height: 0 });
 			this.zoomLabel.setText(`${Math.round(scale * 100)}%`);
 			this.typing?.place();
 		});
@@ -422,7 +461,7 @@ class EditorModal extends Modal {
 						["to", selected.to],
 					]
 				: selected.tool === "shape" || selected.tool === "cover"
-					? CORNER_HANDLES.map((name) => [name, cornerOf(boxBetween(selected.from, selected.to), name)])
+					? cornersOfArea(selected).map((corner, index) => [CORNER_HANDLES[index]!, corner])
 					: [];
 		while (this.markBox.childElementCount > handles.length) this.markBox.lastElementChild?.remove();
 		handles.forEach(([name, at], index) => {
@@ -440,6 +479,7 @@ class EditorModal extends Modal {
 		if (event.target instanceof HTMLTextAreaElement) return;
 		const at = this.onBoard(event);
 		this.pointers.set(event.pointerId, at);
+		this.cursor = null;
 		const middleButton = event.button === 1;
 		if (event.button !== 0 && !middleButton) return;
 		event.preventDefault();
@@ -498,21 +538,29 @@ class EditorModal extends Modal {
 		if (tool === "background") return click(() => this.cutAt(point));
 		if (!isDrawing(tool)) return this.pan(at);
 		this.select(null);
-		const common = { id: this.newId(), color: this.style.color, size: markSize(this.style.thickness, this.size) };
-		const upright = inverse(viewTurn(this.state));
-		if (tool === "text")
-			return click(() =>
-				this.write(
-					this.wordsAt(point) ?? { ...common, tool, look: this.style.look, at: point, text: "", upright },
-				),
-			);
-		if (tool === "step")
-			return click(() => {
-				this.commit(
-					withMark(this.state, { ...common, tool, at: point, number: nextStep(this.state), upright }),
-				);
-			});
-		return this.draw(point, (to, points, straight): Mark => {
+		if (tool === "text" || tool === "step") return click(() => this.stamp(tool, point));
+		return this.draw(point, this.drawn(tool, point));
+	}
+
+	private get common(): { id: string; color: string; size: number } {
+		return { id: this.newId(), color: this.style.color, size: markSize(this.style.thickness, this.size) };
+	}
+
+	/** Words and numbers need only a place. */
+	private stamp(tool: "text" | "step", at: Point): void {
+		const { common, state } = this;
+		const upright = inverse(viewTurn(state));
+		if (tool === "step") this.commit(withMark(state, { ...common, tool, at, number: nextStep(state), upright }));
+		else this.write(this.wordsAt(at) ?? { ...common, tool, look: this.style.look, at, text: "", upright });
+	}
+
+	/** Anything else goes from one point to another. */
+	private drawn(
+		tool: Exclude<MarkTool, "text" | "step">,
+		point: Point,
+	): (to: Point, points: Point[], straight: boolean) => Mark {
+		const { common } = this;
+		return (to, points, straight) => {
 			const { marker, ends, shape, fill, how } = this.style;
 			switch (tool) {
 				case "pen":
@@ -526,11 +574,19 @@ class EditorModal extends Modal {
 				case "arrow":
 					return { ...common, tool, ends, from: point, to: straight ? level(point, to) : to };
 				case "shape":
-					return { ...common, tool, shape, fill, from: point, to: straight ? square(point, to) : to };
+					return {
+						...common,
+						tool,
+						shape,
+						fill,
+						lean: 0,
+						from: point,
+						to: straight ? square(point, to) : to,
+					};
 				case "cover":
-					return { ...common, tool, how, from: point, to };
+					return { ...common, tool, how, lean: 0, from: point, to };
 			}
-		});
+		};
 	}
 
 	/** Draws something new between where the drag began and where it is. */
@@ -579,10 +635,10 @@ class EditorModal extends Modal {
 				return withMark(before, { ...mark, [handle]: shiftKey ? level(other, point) : point });
 			});
 		if (mark.tool !== "shape" && mark.tool !== "cover") return null;
-		const opposite = ({ nw: "se", ne: "sw", se: "nw", sw: "ne" } as const)[handle as Corner];
-		const from = cornerOf(boxBetween(mark.from, mark.to), opposite);
+		const opposite = (CORNER_HANDLES.indexOf(handle as Corner) + 2) % 4;
+		const fixed = cornersOfArea(mark)[opposite]!;
 		return this.change((point, { shiftKey }) =>
-			withMark(before, { ...mark, from, to: shiftKey && mark.tool === "shape" ? square(from, point) : point }),
+			withMark(before, stretched(mark, fixed, point, shiftKey && mark.tool === "shape")),
 		);
 	}
 
@@ -703,7 +759,10 @@ class EditorModal extends Modal {
 		area.addEventListener("input", place);
 		area.addEventListener("blur", () => finish(true));
 		area.addEventListener("keydown", (event) => {
-			if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) finish(true);
+			if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+				finish(true);
+				this.board.focus({ preventScroll: true });
+			}
 			event.stopPropagation();
 		});
 		place();
@@ -713,11 +772,10 @@ class EditorModal extends Modal {
 	// ------------------------------------------------------------ keys
 
 	private registerKeys(): void {
-		const unlessTyping = (action: () => void) => (event: KeyboardEvent) => {
-			const { activeElement } = this.board.doc;
-			if (activeElement?.matches("input, textarea, select")) return undefined;
+		const unlessTyping = (action: () => unknown) => (event: KeyboardEvent) => {
+			if (this.contentEl.inert || this.board.doc.activeElement?.matches("input, textarea, select")) return;
+			if (action() === KEY_UNUSED) return;
 			event.preventDefault();
-			action();
 			return false;
 		};
 		this.scope.register(
@@ -763,18 +821,23 @@ class EditorModal extends Modal {
 			["ArrowUp", 0, -1],
 			["ArrowDown", 0, 1],
 		] as const)
-			for (const [modifiers, by] of [
-				[[], 1],
-				[["Shift"], 10],
-			] as [("Shift" | "Mod")[], number][])
-				this.scope.register(modifiers, key, (event) => {
-					const { selected } = this;
-					if (!selected || this.board.doc.activeElement?.matches("input, textarea, select")) return undefined;
-					event.preventDefault();
-					const way = apply(inverse(viewTurn(this.state)), { x: x * by, y: y * by });
-					this.commit(withMark(this.state, moveMark(selected, way)));
-					return false;
-				});
+			for (const [modifiers, by, act] of [
+				[[], 1, "nudge"],
+				[["Shift"], 10, "nudge"],
+				[["Alt"], 1, "stretch"],
+				[["Alt", "Shift"], 10, "stretch"],
+			] as [("Shift" | "Alt")[], number, "nudge" | "stretch"][])
+				this.scope.register(
+					modifiers,
+					key,
+					unlessTyping(() => this[act]({ x: x * by, y: y * by })),
+				);
+		// On a button, Enter presses that button.
+		this.scope.register(
+			[],
+			"Enter",
+			unlessTyping(() => (this.board.doc.activeElement === this.board ? this.enter() : KEY_UNUSED)),
+		);
 		// Holding the space bar moves the picture, whatever tool is in use.
 		const hold = (event: KeyboardEvent) => {
 			if (event.key !== " " || (event.target as HTMLElement).matches("input, textarea, select, button")) return;
@@ -784,6 +847,86 @@ class EditorModal extends Modal {
 		};
 		this.modalEl.addEventListener("keydown", hold);
 		this.modalEl.addEventListener("keyup", hold);
+	}
+
+	/** Moves what is selected, the crop, or the place to draw at. `by` is as seen on screen. */
+	private nudge(by: Point): unknown {
+		const { selected, tool, state } = this;
+		const way = apply(inverse(viewTurn(state)), by);
+		if (tool === "crop") this.commit(movedCrop(state, this.size, way));
+		else if (selected) this.commit(withMark(state, moveMark(selected, way)));
+		else if (tool === "background" || isDrawing(tool)) {
+			const { x, y, width, height } = this.region;
+			const step = 8 / this.view.scale;
+			const from = this.cursor ?? middleOf(this.view.frame?.region ?? this.region);
+			this.cursor = {
+				x: Math.min(Math.max(x, from.x + way.x * step), x + width),
+				y: Math.min(Math.max(y, from.y + way.y * step), y + height),
+			};
+			this.repaint();
+		} else return KEY_UNUSED;
+		this.describe();
+	}
+
+	/** Moves the right or the lower edge of what is selected or of the crop, as seen on screen. */
+	private stretch(by: Point): unknown {
+		const { selected, tool, state } = this;
+		const turn = inverse(viewTurn(state));
+		const way = apply(turn, by);
+		const onward = apply(turn, { x: 1, y: 1 });
+		const corner = onward.x > 0 ? (onward.y > 0 ? 2 : 1) : onward.y > 0 ? 3 : 0;
+		const pulled = (corners: Point[]) => ({ x: corners[corner]!.x + way.x, y: corners[corner]!.y + way.y });
+		if (tool === "crop") {
+			const { ratio } = CROPS.find(({ value }) => value === this.cropShape)!;
+			const corners = cornersOf(state.crop);
+			const drag = { start: corners[corner]!, handle: by.x ? "e" : "s", ratio };
+			this.commit(draggedCrop(state, this.size, drag, pulled(corners)));
+		} else if (selected?.tool === "arrow") {
+			const to = { x: selected.to.x + way.x, y: selected.to.y + way.y };
+			this.commit(withMark(state, { ...selected, to }));
+		} else if (selected?.tool === "shape" || selected?.tool === "cover") {
+			const corners = cornersOfArea(selected);
+			this.commit(withMark(state, stretched(selected, corners[(corner + 2) % 4]!, pulled(corners), false)));
+		} else return KEY_UNUSED;
+		this.describe();
+	}
+
+	/** Draws, finishes with what was drawn, or with the Move tool goes from one drawn thing to the next. */
+	private enter(): unknown {
+		const { selected, tool, state } = this;
+		const at = this.cursor ?? middleOf(this.view.frame?.region ?? this.region);
+		if (tool === "move") {
+			const { marks } = state;
+			if (!marks.length) return KEY_UNUSED;
+			this.select(marks[(marks.findIndex((mark) => mark === selected) + 1) % marks.length]!.id);
+		} else if (selected) {
+			this.cursor = middleOf(boundsOfMark(selected));
+			this.select(null);
+		} else if (tool === "background") this.cutAt(at);
+		else if (tool === "text" || tool === "step") this.stamp(tool, at);
+		else if (isDrawing(tool)) {
+			const reach = 100 / this.view.scale;
+			const way = apply(inverse(viewTurn(state)), { x: reach, y: reach / 2 });
+			const to = { x: at.x + way.x, y: at.y + way.y };
+			const mark = this.drawn(tool, at)(to, [at, to], false);
+			this.selectedId = mark.id;
+			this.commit(withMark(state, mark));
+		} else return KEY_UNUSED;
+		this.describe();
+	}
+
+	/** Says where the keyboard is, for someone who cannot see it. */
+	private describe(): void {
+		const { selected, tool, cursor } = this;
+		const box = selected ? boundsOfMark(selected) : tool === "crop" ? this.state.crop : null;
+		if (!box && !cursor) return;
+		const own = this.view.place(box ?? { ...cursor!, width: 0, height: 0 });
+		const all = this.view.place(this.region);
+		const pixels = (length: number) => Math.round(length / this.view.scale);
+		const what = box
+			? `${toolInfo(selected?.tool ?? tool).name}, ${pixels(own.width)} by ${pixels(own.height)}, `
+			: "";
+		this.spoken.setText(`${what}${pixels(own.x - all.x)} from the left, ${pixels(own.y - all.y)} from the top`);
 	}
 
 	// ------------------------------------------------------------ controls
@@ -917,17 +1060,13 @@ class EditorModal extends Modal {
 	private async save(asCopy: boolean): Promise<void> {
 		this.typing?.finish(true);
 		const { plugin, file, state, saveBar } = this;
-		saveBar.setBusy(true);
+		const { extension } = saveBar;
+		this.hold(true);
 		this.say("Saving");
 		try {
 			const bytes = await saveBar.encoded(state);
-			const result = await plugin.actions.saveEdit(
-				file,
-				bytes.slice().buffer,
-				saveBar.extension,
-				asCopy,
-				this.opened,
-			);
+			if (this.leaving) return;
+			const result = await plugin.actions.saveEdit(file, bytes.slice().buffer, extension, asCopy, this.opened);
 			this.leaving = true;
 			this.close();
 			const undoable = !asCopy && plugin.settings.originals.keep !== "never";
@@ -946,8 +1085,15 @@ class EditorModal extends Modal {
 		} catch (error) {
 			new Notice(errorText(error), 10_000);
 			this.say("");
-			saveBar.setBusy(false);
+			this.hold(false);
 		}
+	}
+
+	/** What is being saved must not change under the save. */
+	private hold(still: boolean): void {
+		this.contentEl.inert = still;
+		this.saveBar.setBusy(still);
+		if (!still) this.board.focus();
 	}
 
 	/** Someone who covers a name or a face expects it to be gone, and undo would keep it. */
@@ -969,23 +1115,10 @@ function click(action: () => void): Drag {
 	return { move: () => undefined, end: (_event, moved) => !moved && action(), cancel: () => undefined };
 }
 
-function cornerOf({ x, y, width, height }: Box, name: Corner): Point {
-	return { x: name.includes("e") ? x + width : x, y: name.includes("s") ? y + height : y };
-}
-
-function middleOf({ x, y, width, height }: Box): Box {
-	return { x: x + width / 2, y: y + height / 2, width: 1, height: 1 };
-}
-
 /** The same length, level, upright or halfway between. */
 function level(from: Point, to: Point): Point {
 	const step = Math.PI / 4;
 	const angle = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / step) * step;
 	const length = Math.hypot(to.x - from.x, to.y - from.y);
 	return { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length };
-}
-
-function square(from: Point, to: Point): Point {
-	const side = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
-	return { x: from.x + (to.x < from.x ? -side : side), y: from.y + (to.y < from.y ? -side : side) };
 }

@@ -1,4 +1,4 @@
-import { requestUrl, type Plugin, type TFile } from "obsidian";
+import { Platform, requestUrl, type Plugin, type TFile } from "obsidian";
 import type {
 	History,
 	Library,
@@ -419,6 +419,10 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 			const [first] = files;
 			if (!first) throw new Error("Choose a picture first.");
 			files.forEach(valid);
+			// They are all in memory at once, so say no before reading them instead of taking Obsidian down.
+			const room = Platform.isMobile ? 100e6 : 400e6;
+			if (files.reduce((sum, file) => sum + file.stat.size, 0) > room)
+				throw new Error("These pictures are too large to put together here. Try fewer of them.");
 			const pictures = [];
 			for (const file of files) pictures.push({ bytes: await vault.readBinary(file), name: file.name });
 			const bytes = new Blob([await engine.copyAs(pictures, format)]);

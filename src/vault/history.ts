@@ -677,8 +677,8 @@ export class Ledger implements History {
 			}
 			const paths = this.vault
 				.getFiles()
-				.filter((f) => this.catalog.isPicture(f))
-				.map((f) => f.path);
+				.map((f) => f.path)
+				.filter(isSaved);
 			const patches = changes.every((c) => c.from === c.to)
 				? []
 				: patchNotes(await this.catalog.notes(), changes, run.items, paths);

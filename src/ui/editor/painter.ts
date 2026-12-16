@@ -1,6 +1,6 @@
 import type { Cut, PictureEngine } from "../../contracts";
-import { apply, around, boxBetween, cornersOf, type Box, type Point, type Size } from "./geometry";
-import { drawMark, drawSpotlights, roundedPath } from "./marks";
+import { apply, around, type Box, type Point, type Size } from "./geometry";
+import { cornersOfArea, drawMark, drawSpotlights, roundedPath } from "./marks";
 import { borderWidth, outputSize, page, PLAIN_TONE, sameTone, viewSize, viewTurn, type EditState } from "./state";
 
 /** Part of the straightened picture, and how many canvas pixels one of its pixels gets. */
@@ -47,7 +47,7 @@ function place(context: CanvasRenderingContext2D, state: EditState, { region }: 
 
 const hiding = ({ marks }: EditState) =>
 	marks.flatMap((mark) =>
-		mark.tool === "cover" && mark.how !== "solid" ? [{ how: mark.how, box: boxBetween(mark.from, mark.to) }] : [],
+		mark.tool === "cover" && mark.how !== "solid" ? [{ how: mark.how, corners: cornersOfArea(mark) }] : [],
 	);
 
 /** Everything that decides how the photo itself looks, as opposed to which part of it is seen. */
@@ -176,7 +176,7 @@ export class Painter {
 			context.getImageData(0, 0, canvas.width, canvas.height),
 			{
 				tone: state.tone,
-				hidden: hidden.map(({ how, box }) => ({ how, ...around(cornersOf(box).map(toCanvas)) })),
+				hidden: hidden.map(({ how, corners }) => ({ how, ...around(corners.map(toCanvas)) })),
 				scale: frame.scale,
 			},
 			{ signal: this.stopper.signal },

@@ -1,6 +1,7 @@
 import { Component, debounce, Notice, Platform, setIcon, type TFile } from "obsidian";
 import type { JobItem, Recipe, Trial } from "../contracts";
 import type ImageStation from "../main";
+import { UNDRAWABLE } from "../pictures";
 import { sameRecipe } from "../recipe";
 import { detailsLeft, wayBack } from "../words";
 import { actionButton, icon, paintBar, redraw, renderChange, renderChoice, renderKind, tip } from "./controls";
@@ -149,7 +150,8 @@ export class OptimizeTab extends Component {
 			type: "file",
 			attr: {
 				multiple: "true",
-				accept: "image/*,.heic,.heif,.tif,.tiff,.jxl,.psd,.tga,.qoi,.pbm,.pgm,.ppm,.pnm,.jp2,.j2k,.hdr,.exr",
+				// Browsers report no type for the rarer ones.
+				accept: ["image/*", ...UNDRAWABLE.map((type) => `.${type}`)].join(),
 				"aria-label": "Pictures from this device",
 			},
 		});
