@@ -112,14 +112,15 @@ export async function openNote(path: string, mode: "preview" | "source" = "previ
 export const shownPicture = (): ReturnType<typeof $> =>
 	$(".workspace-leaf.mod-active .markdown-preview-view .internal-embed img");
 
+/** Messages sit on top until they are clicked away or time out, and catch clicks and drags meanwhile. */
+const clearMessages = () =>
+	browser.execute(() => document.querySelectorAll<HTMLElement>(".notice").forEach((notice) => notice.click()));
+
 /** Right-clicks, or on a phone sends the event Obsidian sends for a long press, which the emulator does not make. */
 export async function openPictureMenu(picture: ReturnType<typeof $>): Promise<void> {
 	const phone = await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isPhone);
 	if (!phone) {
-		// Messages sit on top until they are clicked away or time out.
-		await browser.execute(() =>
-			document.querySelectorAll<HTMLElement>(".notice").forEach((notice) => notice.click()),
-		);
+		await clearMessages();
 		// A picture that just loaded may still be taking its size.
 		await standStill(picture);
 		return picture.click({ button: "right" });
@@ -164,6 +165,7 @@ export async function openEditor(path: string): Promise<void> {
 	await withPlugin((plugin, target) => plugin.edit(plugin.app.vault.getFileByPath(target)!), path);
 	const canvas = $(".ims-editor-canvas");
 	await canvas.waitForDisplayed();
+	await clearMessages();
 	await standStill(canvas);
 }
 

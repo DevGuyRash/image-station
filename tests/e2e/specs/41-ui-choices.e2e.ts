@@ -1,7 +1,18 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
 import { formatBytes } from "../../../src/ui/format";
-import { createNote, createPicture, digest, loudTheme, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
+import {
+	chooseMenuItem,
+	createNote,
+	createPicture,
+	digest,
+	loudTheme,
+	openTab,
+	paths,
+	press,
+	runs,
+	withPlugin,
+} from "../ui-helpers";
 
 const row = (name: string) =>
 	$(`//*[contains(@class,"ims-row") and @role="option"][.//*[contains(@class,"ims-row-name") and text()="${name}"]]`);
@@ -343,8 +354,11 @@ describe("choosing what happens to pictures", () => {
 		await createPicture("big.png", 1600, 1200, 4);
 		await optimizeAll();
 		await choose("size");
-		await $('.ims-bench .ims-picker[data-value="500000"]').click();
-		await $('//*[contains(@class,"ims-menu-name") and text()="100 KB"]').click();
+		const limit = $('.ims-bench .ims-picker[data-value="500000"]');
+		await limit.scrollIntoView({ block: "center" });
+		await limit.click();
+		await chooseMenuItem("100 KB");
+		await expect($('.ims-bench .ims-picker[data-value="100000"]')).toBeExisting();
 		await settled();
 		await press("Optimize 1 picture", ".ims-station");
 		await browser.waitUntil(async () => !(await paths()).includes("big.png"), { timeout: 60_000 });
