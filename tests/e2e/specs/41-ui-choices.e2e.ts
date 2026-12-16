@@ -1,7 +1,17 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
 import { formatBytes } from "../../../src/ui/format";
-import { createNote, createPicture, digest, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
+import {
+	chooseMenuItem,
+	createNote,
+	createPicture,
+	digest,
+	openTab,
+	paths,
+	press,
+	runs,
+	withPlugin,
+} from "../ui-helpers";
 
 const row = (name: string) =>
 	$(`//*[contains(@class,"ims-row") and @role="option"][.//*[contains(@class,"ims-row-name") and text()="${name}"]]`);
@@ -342,5 +352,51 @@ describe("choosing what happens to pictures", () => {
 		await expect(choice("highest")).toHaveAttribute("aria-pressed", "true");
 		await choose("number");
 		await expect($('.ims-group input[type="range"]')).toBeDisplayed();
+	});
+
+	it("keeps a picture under the size someone picked, and says what it will weigh first", async () => {
+		await createPicture("big.png", 1600, 1200, 4);
+		await optimizeAll();
+		await choose("size");
+		await $('.ims-bench .ims-picker[data-value="500000"]').click();
+		await $('//*[contains(@class,"ims-menu-name") and text()="100 KB"]').click();
+		await settled();
+		await press("Optimize 1 picture", ".ims-station");
+		await browser.waitUntil(async () => !(await paths()).includes("big.png"), { timeout: 60_000 });
+		const [saved] = (await paths()).filter((path) => path.startsWith("big."));
+		const { size, kind } = await withPlugin(async (plugin, path) => {
+			const bytes = await plugin.app.vault.adapter.readBinary(path);
+			return { size: bytes.byteLength, kind: (await plugin.engine.inspect(bytes, path)).kind };
+		}, saved!);
+		expect(size).toBeLessThanOrEqual(100_000);
+		expect(size).toBeGreaterThan(50_000);
+		expect(["webp", "avif", "jpeg"]).toContain(kind);
+	});
+
+	it("saves copies in other types from the right-click menu without touching the picture", async () => {
+		await createPicture("photo.png", 300, 200, 1);
+		const before = await digest("photo.png");
+		await withPlugin(async (plugin) => {
+			const file = plugin.app.vault.getFileByPath("photo.png")!;
+			for (const format of ["tiff", "jxl", "ico", "bmp"] as const) await plugin.copyAs([file], format);
+			await plugin.copyAs([file, plugin.app.vault.getFileByPath("photo.tiff")!], "pdf");
+		});
+		expect(await paths()).toEqual(
+			expect.arrayContaining(["photo.bmp", "photo.ico", "photo.jxl", "photo.pdf", "photo.tiff"]),
+		);
+		expect(await digest("photo.png")).toBe(before);
+		expect(await kindOf("photo.jxl")).toBe("jxl");
+		// A copy can be taken back, also after it moved.
+		await withPlugin(async (plugin) => {
+			const { app, history } = plugin;
+			await app.fileManager.renameFile(app.vault.getFileByPath("photo.pdf")!, "album.pdf");
+			const [run] = await history.runs();
+			await plugin.putBack(run!.id);
+		});
+		expect((await paths()).filter((path) => path.endsWith(".pdf"))).toEqual([]);
+		// Types Obsidian cannot draw still show up, and can be looked at and edited.
+		await withPlugin((plugin) => plugin.view(plugin.app.vault.getFileByPath("photo.jxl")!));
+		const shown = $(".ims-wide-modal .ims-stage img");
+		await browser.waitUntil(async () => (await shown.getProperty("naturalWidth")) === 300);
 	});
 });
