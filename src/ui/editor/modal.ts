@@ -223,6 +223,11 @@ class EditorModal extends Modal {
 		this.registerKeys();
 		this.renderRail();
 		this.refresh();
+	}
+
+	/** Obsidian gives the keyboard to the first button. Here it belongs to the picture. */
+	override open(): void {
+		super.open();
 		this.board.focus();
 	}
 
@@ -813,7 +818,10 @@ class EditorModal extends Modal {
 			this.scope.register(
 				[],
 				key,
-				unlessTyping(() => this.choose(tool)),
+				unlessTyping(() => {
+					this.choose(tool);
+					this.board.focus({ preventScroll: true });
+				}),
 			);
 		for (const [key, x, y] of [
 			["ArrowLeft", -1, 0],

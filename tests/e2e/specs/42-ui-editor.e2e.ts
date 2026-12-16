@@ -209,9 +209,9 @@ describe("editing a picture", () => {
 			["#e00000", 420, 310, 60, 30],
 		]);
 		await openEditor("a.png");
-		await browser.keys("h");
+		await tool("cover");
 		await swatch("Black");
-		await browser.execute(() => document.querySelector<HTMLElement>(".ims-editor-board")!.focus());
+		await browser.keys("h");
 		await browser.keys("ArrowRight");
 		await expect($(".ims-editor-cross")).toBeDisplayed();
 		await browser.keys("Enter");
@@ -220,8 +220,14 @@ describe("editing a picture", () => {
 		await browser.keys(["Alt", "ArrowDown"]);
 		const said = await $(".ims-editor-spoken").getProperty("textContent");
 		const [width, height, left, top] = String(said).match(/\d+/g)!.map(Number) as [number, number, number, number];
-		await press("Save", ".ims-editor");
-		await browser.waitUntil(async () => (await look("a.png")).red === 0);
+		// Done with it, and with the Move tool back to it.
+		await browser.keys("Enter");
+		await expect($(".ims-mark-box")).not.toBeDisplayed();
+		await browser.keys("v");
+		await browser.keys("Enter");
+		await expect($(".ims-mark-box")).toBeDisplayed();
+		await save();
+		expect((await look("a.png")).red).toBe(0);
 		const { ink } = await look("a.png");
 		for (const [found, wanted] of [
 			[ink.left, left],
