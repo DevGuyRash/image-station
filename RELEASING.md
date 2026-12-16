@@ -23,7 +23,7 @@ Passing workflows, a published release and acceptance into Obsidian's directory 
 
 `pnpm run lint:obsidian` runs the scanner's public rules and fails on every warning, also on GitHub. The directory's own scan can still find more, because some of its rules are not public. When it does, fix the cause, and add a check here if the finding could come back.
 
-One warning is accepted. `eslint.obsidian.accepted.json` counts it, so a second one in the same file fails, and so does an entry that is no longer needed.
+One warning is accepted. `eslint.obsidian.accepted.json` counts it, so a second one in the same file fails, and so does an entry that is no longer needed. To accept another, add its file, rule and count there and its reason to this table. That works for code only: a warning about `styles.css` always has to be fixed.
 
 | Warning                                                    | Why it stays                                                                                                                                                                                                                                                                                                                                         |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ One warning is accepted. `eslint.obsidian.accepted.json` counts it, so a second 
 Two recommendations describe what the plugin is for. They are not warnings, and nothing needs fixing:
 
 - **Vault Enumeration**: it lists files to find pictures and the notes that link to them.
-- **Clipboard Access**: it copies pictures when someone asks for that.
+- **Clipboard Access**: it copies pictures and links when someone asks for that, and handles pictures pasted into notes.
 
 ## Codecs
 

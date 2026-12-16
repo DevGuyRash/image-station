@@ -1010,6 +1010,11 @@
 	margin: 0;
 }
 
+/* Themes and narrow panes would leave too little of it to hit a number. */
+.ims-setting input[type="range"] {
+	min-width: 8rem;
+}
+
 .ims-setting:first-child {
 	padding-top: 0;
 }

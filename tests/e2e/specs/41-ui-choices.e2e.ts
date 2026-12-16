@@ -134,6 +134,7 @@ describe("choosing what happens to pictures", () => {
 		await createPicture("b.png", 300, 200, 2);
 		await optimizeAll();
 		await choose("webp");
+		await choose("webp");
 		await choose("number");
 		await choose("one");
 		await browser.execute(() => {
@@ -179,6 +180,30 @@ describe("choosing what happens to pictures", () => {
 		await expect($(".ims-run .mod-cta")).toBeDisplayed({ withinViewport: true });
 	});
 
+	it("shows every choice in full when a theme cuts setting rows", async () => {
+		await createPicture("a.png", 300, 200);
+		await optimizeAll();
+		await choose("webp");
+		await choose("number");
+		await loudTheme(true);
+		try {
+			const rows = await browser.execute(() =>
+				Array.from(document.querySelectorAll(".ims-bench .setting-item-name"), (name) => {
+					let cut = false;
+					for (let each = name.parentElement; each; each = each.parentElement)
+						cut ||= getComputedStyle(each).clipPath !== "none";
+					return cut;
+				}),
+			);
+			expect(rows.length).toBeGreaterThan(3);
+			expect(rows).not.toContain(true);
+			const slider = await $('.ims-bench input[type="range"]').getSize("width");
+			expect(slider).toBeGreaterThanOrEqual(120);
+		} finally {
+			await loudTheme(false);
+		}
+	});
+
 	it("cuts the picture at the slider without moving it", async () => {
 		await createPicture("a.png", 900, 600);
 		await optimizeAll();
@@ -191,8 +216,10 @@ describe("choosing what happens to pictures", () => {
 				const origin = element.getBoundingClientRect();
 				const [before, after] = [...element.querySelectorAll("img")].map((image) => {
 					const { left, width } = image.getBoundingClientRect();
-					const side = image.closest(".ims-stage-layer")!.getBoundingClientRect();
+					const layer = image.closest(".ims-stage-layer")!;
+					const side = layer.getBoundingClientRect();
 					return {
+						cut: getComputedStyle(layer).overflowX === "hidden",
 						picture: [left - origin.left, width].map(Math.round),
 						from: Math.round(((side.left - origin.left) / origin.width) * 100),
 						to: Math.round(((side.right - origin.left) / origin.width) * 100),
@@ -202,6 +229,7 @@ describe("choosing what happens to pictures", () => {
 			});
 		const start = await measure();
 		expect(start.after.picture).toEqual(start.before.picture);
+		expect([start.before.cut, start.after.cut]).toEqual([true, true]);
 		expect([start.before.to, start.after.from]).toEqual([50, 50]);
 		await stage.$(".ims-stage-divider").click();
 		for (let i = 0; i < 4; i++) await browser.keys("ArrowLeft");
@@ -387,6 +415,7 @@ describe("choosing what happens to pictures", () => {
 		await choose("every-pixel");
 		await expect($(".notice")).toHaveText(expect.stringContaining("Pick WebP or PNG"));
 		await expect(choice("highest")).toHaveAttribute("aria-pressed", "true");
+		await choose("webp");
 		await choose("number");
 		await expect($('.ims-group input[type="range"]')).toBeDisplayed();
 	});
