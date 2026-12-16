@@ -5,7 +5,7 @@ import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } 
 import { similarity, indexed, transparent, hasFlatAreas } from "./quality";
 import { animation } from "./animation";
 import { OUTPUT_FORMATS, targetType } from "../recipe";
-import { copyAs } from "./formats";
+import { copyAs, trace } from "./formats";
 import { contentBox, cutOut, develop, suggestTone } from "./retouch";
 import { dimensions, type Bytes, type Task, type Result } from "./protocol";
 import type {
@@ -93,8 +93,16 @@ async function shrink(
 	r: Recipe,
 	mobile: boolean,
 ): Promise<OptimizeOutcome> {
-	// GIF, SVG and a size to stay under are for the Rust parts to make.
-	if (r.type === "gif" || r.type === "svg" || r.detail === "size") return unchanged(before, "unsupported");
+	// Only trace an explicit request for a drawing.
+	if (r.type === "svg") {
+		if (before.animated) return unchanged(before, "animation");
+		if (h.kind === "svg" || r.detail === "every-pixel" || r.detail === "size")
+			return unchanged(before, "unsupported");
+		const out = await trace(await scale(source, r.maxEdge), r.detail === "number" ? "balanced" : r.detail);
+		if (!out) return unchanged(before, "unsupported");
+		return changed(out, before, (await openSVG(out, mobile)).info, null, "SVG");
+	}
+	if (r.type === "gif" || r.detail === "size") return unchanged(before, "unsupported");
 	const target = targetType(r) as StillFormat | null,
 		smart = r.type === "smart",
 		exact = r.detail === "every-pixel";
@@ -192,16 +200,24 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 		const pixels = task.format === "jpeg" ? matte(task.pixels, "#ffffff") : task.pixels;
 		return encode(pixels, task.format, task.quality ?? 100, task.quality === null);
 	}
-	if (task.op === "develop") return develop(task.pixels, task.development);
+	if (task.op === "develop" || task.op === "cutOut") {
+		const pixels = await (task.op === "develop"
+			? develop(task.pixels, task.development)
+			: cutOut(task.pixels, task.cuts));
+		return new Uint8Array(pixels.data.buffer);
+	}
 	if (task.op === "suggestTone") return suggestTone(task.pixels);
-	if (task.op === "cutOut") return cutOut(task.pixels, task.cuts);
+
 	if (task.op === "contentBox") return contentBox(task.pixels);
 	if (task.op === "copyAs") {
 		const pages = [];
+		let remaining = (mobile ? 16 : 48) * 1e6;
 		for (const picture of task.pictures) {
 			const bytes = new Uint8Array(picture.bytes),
 				h = header(bytes, picture.name);
 			const pixels = h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, mobile);
+			remaining -= pixels.width * pixels.height;
+			if (remaining < 0) throw new Error("This set of pictures is too large. Try fewer pages at a time.");
 			pages.push({ pixels, bytes, header: h });
 		}
 		return copyAs(pages, task.format);

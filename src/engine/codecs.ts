@@ -7,7 +7,7 @@ import webpBinary from "@jsquash/webp/codec/enc/webp_enc.wasm";
 import { defaultOptions as webpOptions } from "@jsquash/webp/meta.js";
 import makeHeif from "libheif-js/libheif-wasm/libheif.js";
 import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
-import { orient, readTiff } from "./tiff";
+import { orient } from "./tiff";
 import type { StillFormat } from "../contracts";
 import { dimensions, type Bytes, type Render } from "./protocol";
 import { requireValid, png } from "./binary";
@@ -97,10 +97,10 @@ export async function decode(
 	return h.kind === "heic" && !h.transformed ? orient(image, rotation) : image;
 }
 async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: PredefinedColorSpace) {
-	if (h.kind === "tiff") return readTiff(b, h, mobile);
 	dimensions(h.width, h.height, mobile);
 	if (h.kind === "heic") return heic(b, mobile);
-	if (["jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind)) return readRare(b, h, mobile);
+	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind))
+		return readRare(b, h, mobile);
 
 	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
 	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
@@ -114,16 +114,16 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 		bitmap.close();
 	}
 }
-export function scaledSize(pixels: Pick<ImageData, "width" | "height">, edge: number | null) {
+export function scaledSize(pixels: Pick<ImageData, "width" | "height">, edge: number | null, enlarge = false) {
 	const longest = Math.max(pixels.width, pixels.height);
-	if (edge === null || longest <= edge) return { width: pixels.width, height: pixels.height };
+	if (edge === null || (!enlarge && longest <= edge)) return { width: pixels.width, height: pixels.height };
 	requireValid(Number.isSafeInteger(edge) && edge > 0);
 	const width = Math.max(1, Math.round((pixels.width * edge) / longest)),
 		height = Math.max(1, Math.round((pixels.height * edge) / longest));
 	return { width, height };
 }
-export async function scale(pixels: ImageData, edge: number | null) {
-	const { width, height } = scaledSize(pixels, edge);
+export async function scale(pixels: ImageData, edge: number | null, enlarge = false) {
+	const { width, height } = scaledSize(pixels, edge, enlarge);
 	if (width === pixels.width && height === pixels.height) return pixels;
 	if (typeof OffscreenCanvas === "undefined") return request<ImageData>({ op: "scale", pixels, width, height });
 	const src = canvas(pixels.width, pixels.height, pixels.colorSpace),
