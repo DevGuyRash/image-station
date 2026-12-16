@@ -2,17 +2,19 @@
 import makeAvif from "@jsquash/avif/codec/enc/avif_enc.js";
 import avifBinary from "@jsquash/avif/codec/enc/avif_enc.wasm";
 import { defaultOptions as avifOptions } from "@jsquash/avif/meta.js";
-import makeWebp from "@jsquash/webp/codec/enc/webp_enc.js";
-import webpBinary from "@jsquash/webp/codec/enc/webp_enc.wasm";
+import makeWebp from "@jsquash/webp/codec/enc/webp_enc_simd.js";
+import webpBinary from "@jsquash/webp/codec/enc/webp_enc_simd.wasm";
 import { defaultOptions as webpOptions } from "@jsquash/webp/meta.js";
 import makeHeif from "libheif-js/libheif-wasm/libheif.js";
 import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
+import { canvasHolds, release } from "../canvas";
 import { orient } from "./tiff";
 import type { StillFormat } from "../contracts";
 import { dimensions, type Bytes, type Picture, type ResponseData, type WorkerRequest } from "./protocol";
 import { requireValid, png, join, string } from "./binary";
-import { orientation, type Header } from "./container";
+import { orientation, withProfile, type Header } from "./container";
 import { readRare } from "./formats";
+import { transparent } from "./quality";
 import { loadShrink, samples, encodePNG } from "./shrink";
 import { inflate } from "./wasm";
 
@@ -25,7 +27,7 @@ interface HeifImage {
 	free(): void;
 }
 let decoder: { decode(b: Bytes): HeifImage[] };
-async function heic(b: Bytes, mobile: boolean) {
+async function heic(b: Bytes) {
 	if (!decoder) {
 		const lib = makeHeif({ wasmBinary: await inflate(heifBinary) }) as ReturnType<typeof makeHeif> & {
 			HeifDecoder: new () => typeof decoder;
@@ -38,7 +40,7 @@ async function heic(b: Bytes, mobile: boolean) {
 		requireValid(image);
 		const w = image.get_width(),
 			h = image.get_height();
-		dimensions(w, h, mobile);
+		dimensions(w, h);
 		const pixels = await new Promise<ImageData | null>((resolve) => image.display(new ImageData(w, h), resolve));
 		requireValid(pixels);
 		return pixels;
@@ -67,15 +69,33 @@ function canvas(w: number, h: number, colorSpace: PredefinedColorSpace = "srgb")
 	if (!ctx) throw new Error("This device cannot draw the picture.");
 	return ctx;
 }
+/** Whether the browser's own encoders can take a picture of this size here. */
+export function browserTakes({ width, height }: ImageData) {
+	if (width * height <= 2 ** 24) return true;
+	const ctx = canvas(width, height);
+	const takes = canvasHolds(ctx);
+	release(ctx.canvas);
+	return takes;
+}
 export function draw(
 	source: CanvasImageSource,
 	width: number,
 	height: number,
 	colorSpace: PredefinedColorSpace = "srgb",
 ) {
-	const ctx = canvas(width, height, colorSpace);
-	ctx.drawImage(source, 0, 0);
-	return ctx.getImageData(0, 0, width, height, { colorSpace });
+	// In strips, so that the canvas stays small: a whole one takes as much memory as the picture, and an iPhone
+	// leaves one over 16.7 megapixels empty.
+	const rows = Math.min(height, 512);
+	const ctx = canvas(width, rows, colorSpace);
+	ctx.globalCompositeOperation = "copy";
+	const pixels = new ImageData(width, height, { colorSpace });
+	for (let y = 0; y < height; y += rows) {
+		ctx.drawImage(source, 0, -y);
+		const strip = ctx.getImageData(0, 0, width, Math.min(rows, height - y), { colorSpace });
+		pixels.data.set(strip.data, y * width * 4);
+	}
+	release(ctx.canvas);
+	return pixels;
 }
 export function rasterSVG(text: string, width: number, height: number) {
 	return request<ImageData>({ op: "read", blob: new Blob([text], { type: "image/svg+xml" }), width, height });
@@ -83,7 +103,6 @@ export function rasterSVG(text: string, width: number, height: number) {
 export async function decode(
 	b: Bytes,
 	h: Header,
-	mobile: boolean,
 	colorSpace: PredefinedColorSpace = h.profile ? "display-p3" : "srgb",
 ) {
 	// Normalize orientation ourselves so WebViews that ignore PNG or WebP EXIF
@@ -95,16 +114,15 @@ export async function decode(
 		const tag = copy.subarray(offset, offset + h.exif.length);
 		orientation(tag, true);
 		if (h.kind === "png") copy.set(png("eXIf", tag), offset - 8);
-		return orient(await read(copy, h, mobile, colorSpace), rotation);
+		return orient(await read(copy, h, colorSpace), rotation);
 	}
-	const image = await read(b, h, mobile, colorSpace);
+	const image = await read(b, h, colorSpace);
 	return h.kind === "heic" && !h.transformed ? orient(image, rotation) : image;
 }
-async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: PredefinedColorSpace) {
-	dimensions(h.width, h.height, mobile);
-	if (h.kind === "heic") return heic(b, mobile);
-	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind))
-		return readRare(b, h, mobile);
+async function read(b: Bytes, h: Header, colorSpace: PredefinedColorSpace) {
+	dimensions(h.width, h.height);
+	if (h.kind === "heic") return heic(b);
+	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind)) return readRare(b, h);
 
 	// Browser choices vary when several images share one directory. Give
 	// the decoder only the largest entry, including for bitmap-based icons.
@@ -123,8 +141,15 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 	// Each decoder blends half-clear pixels with its own rounding, so equal pictures would differ. Canvas does it alike.
 	const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none" });
 	try {
-		dimensions(bitmap.width, bitmap.height, mobile);
-		return draw(bitmap, bitmap.width, bitmap.height, colorSpace);
+		dimensions(bitmap.width, bitmap.height);
+		// Android opens a large JPEG at a fraction of its size when memory is short, and says nothing.
+		if (h.kind === "jpeg" && bitmap.width < h.width)
+			throw new Error("This picture is too large for the memory of this device. Try it on a computer.");
+		const pixels = draw(bitmap, bitmap.width, bitmap.height, colorSpace);
+		// A device that gives up on a picture this large hands back nothing instead of failing.
+		if (pixels.data.length > 2 ** 26 && pixels.data.every((value, i) => i % 4 !== 3 || !value))
+			throw new Error("This picture is too large for this device. Try it on a computer.");
+		return pixels;
 	} finally {
 		bitmap.close();
 	}
@@ -215,23 +240,35 @@ export async function encode(
 		}
 		return bytes;
 	}
-	if (format === "webp" && (lossless || hard) && pixels.colorSpace !== "display-p3") {
-		if (!webp) {
-			const options = { noInitialRun: true, wasmBinary: await inflate(webpBinary) };
-			webp = await makeWebp(options);
-		}
-		const result = webp.encode(data, width, height, {
-			...webpOptions,
-			quality: lossless ? (hard ? 90 : 55) : q,
-			method: hard ? 5 : width * height > 250000 ? 1 : 3,
-			lossless: Number(lossless),
-			use_sharp_yuv: Number(!lossless),
-			exact: 1,
-		});
-		requireValid(result);
-		return result.slice();
-	}
+	if (format === "webp" && (!writesWebp || ((lossless || hard) && pixels.colorSpace !== "display-p3")))
+		return encodeWebp(pixels, q, lossless, hard);
 	return browserEncode(pixels, format, q, lossless);
+}
+/** Safari, and with it every iPhone, reads WebP but cannot write it. */
+let writesWebp = true;
+async function encodeWebp(pixels: ImageData, q: number, lossless: boolean, hard: boolean): Promise<Bytes> {
+	const { data, width, height } = pixels;
+	if (!webp) {
+		const options = { noInitialRun: true, wasmBinary: await inflate(webpBinary) };
+		webp = await makeWebp(options);
+	}
+	const result = webp.encode(data, width, height, {
+		...webpOptions,
+		quality: lossless ? (hard ? 90 : 55) : q,
+		method: hard ? 5 : lossless && width * height > 250000 ? 1 : 3,
+		lossless: Number(lossless),
+		use_sharp_yuv: Number(!lossless && hard),
+		exact: 1,
+	});
+	requireValid(result);
+	if (pixels.colorSpace !== "display-p3") return result.slice();
+	const chunk = await pngProfile();
+	requireValid(chunk);
+	// The name of the profile, a zero, and the kind of compression come before the profile.
+	const start = chunk.indexOf(0, 8) + 2;
+	const stream = new Blob([chunk.subarray(start, -4)]).stream().pipeThrough(new DecompressionStream("deflate"));
+	const profile = new Uint8Array(await new Response(stream).arrayBuffer());
+	return withProfile(result.slice(), profile, width, height, transparent(pixels));
 }
 async function browserEncode(pixels: ImageData, format: StillFormat, q: number, lossless: boolean): Promise<Bytes> {
 	const { width, height } = pixels;
@@ -241,12 +278,20 @@ async function browserEncode(pixels: ImageData, format: StillFormat, q: number, 
 		blob = await request<Blob>({ op: "write", pixels, type, quality: q / 100 });
 	else {
 		const ctx = canvas(width, height, pixels.colorSpace);
+		if (!canvasHolds(ctx)) {
+			release(ctx.canvas);
+			if (format === "webp") return encodeWebp(pixels, q, lossless, false);
+			throw new Error("This device cannot save a picture this large in that type. Try WebP or a smaller size.");
+		}
 		ctx.putImageData(pixels, 0, 0);
 		blob = await ctx.canvas.convertToBlob({ type, quality: q / 100 });
+		release(ctx.canvas);
 	}
 	if (blob.type !== type) {
-		if (format === "webp" && !lossless && pixels.colorSpace !== "display-p3")
-			return encode(pixels, format, q, true);
+		if (format === "webp") {
+			writesWebp = false;
+			return encodeWebp(pixels, q, lossless, false);
+		}
 		throw new Error("This device cannot save that kind of picture.");
 	}
 	return new Uint8Array(await blob.arrayBuffer());

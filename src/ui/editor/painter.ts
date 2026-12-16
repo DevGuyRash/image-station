@@ -1,3 +1,4 @@
+import { release } from "../../canvas";
 import type { Cut, PictureEngine } from "../../contracts";
 import { apply, around, type Box, type Point, type Size } from "./geometry";
 import { cornersOfArea, drawMark, drawSpotlights, roundedPath } from "./marks";
@@ -126,6 +127,7 @@ export class Painter {
 		const layer = await this.photo(state, { region: state.crop, scale });
 		const canvas = createEl("canvas");
 		this.compose(canvas, state, { region: whole, scale }, false, layer);
+		release(layer.canvas);
 		return canvas;
 	}
 

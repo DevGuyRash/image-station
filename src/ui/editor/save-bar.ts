@@ -1,4 +1,5 @@
 import { Notice, type TFile } from "obsidian";
+import { release } from "../../canvas";
 import type { StillFormat } from "../../contracts";
 import type ImageStation from "../../main";
 import { wayBack } from "../../words";
@@ -84,6 +85,7 @@ export class SaveBar {
 		if (last?.state === state && last.format === format && last.keep === keep) return last.bytes;
 		const bytes = this.painter.finished(state).then((canvas) => {
 			const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height);
+			release(canvas);
 			if (!pixels) throw new Error("This picture is too large to edit on this device.");
 			return this.plugin.engine.encode(pixels, format, QUALITY[keep], { signal });
 		});

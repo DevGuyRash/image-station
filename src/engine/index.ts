@@ -1,5 +1,6 @@
 import { Platform } from "obsidian";
 import { PictureError, type EngineCallOptions, type PictureEngine, type OptimizeOutcome } from "../contracts";
+import { canvasHolds } from "../canvas";
 import source from "worker:./worker";
 import {
 	dimensions,
@@ -24,6 +25,7 @@ async function respond(request: WorkerRequest, signal: AbortSignal, pictures?: P
 	if (request.op === "write") {
 		canvas.width = request.pixels.width;
 		canvas.height = request.pixels.height;
+		if (!canvasHolds(ctx)) throw new Error();
 		ctx.putImageData(request.pixels, 0, 0);
 		return new Promise<Blob>((resolve, reject) =>
 			canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), request.type, request.quality),
@@ -39,9 +41,10 @@ async function respond(request: WorkerRequest, signal: AbortSignal, pictures?: P
 		signal.throwIfAborted();
 		const width = request.width ?? image.naturalWidth,
 			height = request.height ?? image.naturalHeight;
-		dimensions(width, height, Platform.isMobile);
+		dimensions(width, height);
 		canvas.width = width;
 		canvas.height = height;
+		if (!canvasHolds(ctx)) throw new Error();
 		ctx.drawImage(image, 0, 0, width, height);
 	} finally {
 		signal.removeEventListener("abort", stop);
@@ -175,7 +178,7 @@ export function createEngine(): PictureEngine {
 			if (disposed || signal?.aborted) throw new DOMException("Cancelled", "AbortError");
 			if (task.op === "encode") {
 				try {
-					dimensions(task.pixels.width, task.pixels.height, mobile);
+					dimensions(task.pixels.width, task.pixels.height);
 				} catch {
 					throw new PictureError("This picture is too large to save safely. Try a smaller copy.");
 				}

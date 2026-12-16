@@ -24,7 +24,7 @@ The floors protect detail that an easy sample might miss. AVIF gets a 20% allowa
 
 A quality number skips the threshold. A byte limit counts any camera information that will be kept. At the requested dimensions, the worker first looks for a perfect fit. It can remove details, repack an existing JPEG or try lossless WebP when the chosen type allows it. Best for each also tries PNG, including indexed colour. An exact copy that fits wins. If necessary, Best for each can try smaller palettes on untagged pictures without soft transparency.
 
-For still pictures of at least one megapixel, the size search estimates the byte rate from up to sixteen 96 × 96 patches. On a detailed photo with a tight budget it skips full lossless and palette trials when even the sampled lossless WebP looks far too large. It still checks those options for flat pictures and pictures with few colours. The first full lossy encode tells the worker how to correct its estimate for the next try. Best for each also compares AVIF when the first choice misses the budget or falls below the Smallest local score and the camera settings permit it.
+For still pictures of at least one megapixel, the size search estimates the byte rate from up to sixteen 96 × 96 patches. It skips full lossless and palette trials when the sampled lossless WebP looks far too large: twice over the budget for a detailed photo, and sixteen times for flat pictures and pictures with few colours, which repeat themselves more than a sample can show. The first full lossy encode tells the worker how to correct its estimate for the next try. Best for each also compares AVIF when the first choice misses the budget or falls below the Smallest local score and the camera settings permit it.
 
 On smaller pictures and animations the search checks the lowest quality first and then divides the remaining range in half. It compares decoded still pictures that fit and prefers the highest fitting quality for an animation. Before reducing dimensions it checks the actual file at the lowest lossy quality. Each resize starts from the original. These searches can miss a better setting, especially if the patches are unrepresentative or the encoder has irregular size steps.
 
@@ -42,6 +42,29 @@ The app keeps the best fitting result from the worker while it searches. If the 
 - **Drawings** with embedded editable source and layered Photoshop documents need both a chosen file type and Convert drawings too before the worker can flatten them. The worker reopens a traced SVG at the original tracing size and checks each source pixel against nearby colours and opacity. It allows slight movement and smoothing of edges. It declines a drawing that loses a distinct mark or changes its colour too far, even if the rest of the page is blank.
 - **HDR and OpenEXR** stay in their original format unless a file type is explicitly chosen. A conversion uses the eight-bit display image and cannot preserve the full range of brightness.
 - **Icons** with multiple sizes stay whole under Best for each and Every pixel. Converting to a chosen type at another detail level uses the largest picture in the icon.
+
+## Large photos and phones
+
+The limit is 26 megapixels on every device, set in `src/engine/protocol.ts`. What phones call 24 megapixels is 5712 × 4284, which is 24.47. The limits inside the Rust crates are only a backstop and sit higher.
+
+An opened picture takes four bytes for every pixel, so what matters on a phone is how many copies exist at once. The worker therefore reads a decoded picture through a canvas of 512 rows, compares two pictures in strips of 512 rows, and empties each canvas as soon as it is done. The judge works in blocks of eight rows, so strips give exactly the same numbers as the whole picture.
+
+- **Safari cannot write WebP.** The worker notices the first time and uses its own encoder from then on, with the Display P3 profile for wide colours.
+- **An iPhone leaves a canvas over 4096 × 4096 pixels empty without an error.** Every canvas above that size is tried with one pixel first. WebP then uses the worker's encoder, which needs no canvas. JPEG and the editor refuse with an explanation.
+- **Android opens a large JPEG at a fraction of its size when memory is short.** The worker compares the size with the one in the file and refuses.
+- **AVIF stays out above 16 megapixels on a phone.** Its encoder brought the web view to 1.5 GB with a 24 megapixel photo.
+- **When a search runs out of time,** the best checked file so far is the result.
+
+Measured in the web view of an emulated Android 17 phone with 4 GB of memory, on one synthetic scene made of two photos with added grain. Memory is the highest resident size of the web view's process, sampled about six times a second, including 150 to 380 MB it held before. Times come from a fast computer, so a real phone takes longer.
+
+| 24.47 megapixel JPEG          | Before, with only the limit lifted           | Now                    |
+| ----------------------------- | -------------------------------------------- | ---------------------- |
+| Best for each, Balanced       | no smaller file, 12.3 s, 858 MB              | 41.7 %, 4.2 s, 637 MB  |
+| Best for each, Take more time | no smaller file, 35.0 s, 1621 MB             | 26.6 %, 14.3 s, 789 MB |
+| Under 500 KB                  | 7.3 % without a valid check, 10.5 s, 1590 MB | 7.3 %, 7.4 s, 682 MB   |
+| Longest side 1600             | refused, 550 MB                              | 7.3 %, 2.8 s, 579 MB   |
+
+Files for 8 and 12 megapixels came out with the same size and score as before. A real iPhone has not been tried: its behaviour was imitated in the worker from what WebKit documents.
 
 ## Copies and colour
 

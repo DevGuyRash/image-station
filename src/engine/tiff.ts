@@ -21,7 +21,7 @@ export function orient(image: ImageData, orientation: number) {
 }
 
 // Validate the first directory without following untrusted subdirectory pointers.
-export function tiffDirectory(b: Bytes, h: Header, mobile = false) {
+export function tiffDirectory(b: Bytes, h: Header) {
 	const v = new DataView(b.buffer, b.byteOffset, b.length),
 		le = b[0] === 73;
 	const u16 = (i: number) => v.getUint16(i, le),
@@ -66,8 +66,8 @@ export function tiffDirectory(b: Bytes, h: Header, mobile = false) {
 	const tag = (id: number) => tags["t" + id]?.[0] ?? 0;
 	h.width = tag(256);
 	h.height = tag(257);
-	dimensions(h.width, h.height, mobile);
-	if (tags.t322) dimensions(tag(322), tag(323), mobile);
+	dimensions(h.width, h.height);
+	if (tags.t322) dimensions(tag(322), tag(323));
 	h.deep = tag(258) > 8;
 	requireValid(
 		tag(258) <= 32 &&

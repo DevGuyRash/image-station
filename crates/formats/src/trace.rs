@@ -993,7 +993,7 @@ fn diagram(pixels: &[Color], w: usize, q: usize) -> Option<String> {
 fn valid(data: &[u8], w: usize) -> bool {
     (1..=16383).contains(&w)
         && !data.is_empty()
-        && data.len() <= 96_000_000
+        && data.len() <= 4 * crate::MAX_PIXELS as usize
         && data.len().is_multiple_of(4 * w)
         && data.len() / 4 / w <= 16383
 }

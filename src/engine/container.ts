@@ -345,6 +345,19 @@ export async function unpackXMP(h: Header) {
 	}
 }
 
+/** A WebP says which colors its numbers mean in a chunk right after its extended header. */
+export function withProfile(b: Bytes, profile: Bytes, width: number, height: number, alpha: boolean) {
+	const extended = string(b, 12, 4) === "VP8X";
+	const flags = 32 | (extended ? b[20]! : alpha ? 16 : 0);
+	return webp(
+		join(
+			riff("VP8X", join(numberBytes(flags, 4), numberBytes(width - 1, 3), numberBytes(height - 1, 3))),
+			riff("ICCP", profile),
+			b.subarray(extended ? 30 : 12),
+		),
+	);
+}
+
 export function metadata(b: Bytes, kind: StillFormat, h: Header, width: number, height: number, alpha: boolean) {
 	if (!h.exif && !h.xmp) return b;
 	const exif = h.exif ? resetOrientation(h.exif) : null;

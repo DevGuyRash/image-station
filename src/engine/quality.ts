@@ -2,8 +2,20 @@ import { loadShrink, samples } from "./shrink";
 
 export async function assess(a: ImageData, b: ImageData) {
 	if (a.width !== b.width || a.height !== b.height) return { score: 0, distance: Infinity };
-	const values = (await loadShrink()).assess(samples(a), samples(b), a.width, a.height);
-	return { score: values[0]!, distance: values[1]! };
+	const { width, height } = a;
+	const { Judge } = await loadShrink();
+	const judge = new Judge(width);
+	try {
+		// In strips of whole blocks: the numbers stay the same, and only a strip of each picture is copied at a time.
+		const strip = 512 * width * 4;
+		const [left, right] = [samples(a), samples(b)];
+		for (let at = 0; at < 4 * width * height; at += strip)
+			if (!judge.compare(left.subarray(at, at + strip), right.subarray(at, at + strip)))
+				return { score: 0, distance: Infinity };
+		return { score: judge.score(), distance: judge.distance() };
+	} finally {
+		judge.free();
+	}
 }
 export async function similarity(a: ImageData, b: ImageData) {
 	return (await assess(a, b)).score;

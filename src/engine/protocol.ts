@@ -43,9 +43,12 @@ export type Reply =
 	| { error: string }
 	| { request: WorkerRequest };
 
-export function dimensions(width: number, height: number, mobile: boolean) {
+/** Enough for the 24 megapixel photos of a phone, which are really 24.5, and for 26 megapixel cameras. */
+const MAX_PIXELS = 26e6;
+
+export function dimensions(width: number, height: number) {
 	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
 		throw new Error("This picture has an invalid size.");
-	if (width > 16383 || height > 16383 || width * height > (mobile ? 8 : 24) * 1e6)
+	if (width > 16383 || height > 16383 || width * height > MAX_PIXELS)
 		throw new Error("This picture is too large to open safely. Try a smaller copy.");
 }

@@ -10,7 +10,7 @@ fn raster(mut decoder: impl ImageDecoder, w: u32, h: u32) -> Option<DynamicImage
         return None;
     }
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(384 << 20);
+    limits.max_alloc = Some(448 << 20);
     decoder.set_limits(limits).ok()?;
     DynamicImage::from_decoder(decoder).ok()
 }
@@ -73,8 +73,11 @@ fn packed_grey(b: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Only a backstop against absurd sizes. The limit people meet is in `src/engine/protocol.ts`, and it is lower.
+const MAX_PIXELS: u32 = 32_000_000;
+
 fn decode(kind: &str, b: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || w > 16383 || h > 16383 || w * h > 24_000_000 {
+    if w == 0 || h == 0 || w > 16383 || h > 16383 || w * h > MAX_PIXELS {
         return None;
     }
     let count = (w * h) as usize;
@@ -84,7 +87,7 @@ fn decode(kind: &str, b: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
         "jxl" => {
             use jxl_oxide::*;
             let mut img = JxlImage::builder()
-                .alloc_tracker(AllocTracker::with_limit(384 << 20))
+                .alloc_tracker(AllocTracker::with_limit(448 << 20))
                 .read(c)
                 .ok()?;
             if !img.is_loading_done() || (img.width(), img.height()) != (w, h) {
@@ -177,7 +180,7 @@ pub fn copy(kind: &str, rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
         || h == 0
         || w > 16383
         || h > 16383
-        || w * h > 24_000_000
+        || w * h > MAX_PIXELS
         || rgba.len() != 4 * (w * h) as usize
     {
         return None;
@@ -229,7 +232,7 @@ mod tests {
             for b in [&[][..], &junk[..7], &junk[..]] {
                 assert!(read(kind, b, 32, 32).is_none());
                 assert!(read(kind, b, 16384, 1).is_none());
-                assert!(read(kind, b, 6000, 4001).is_none());
+                assert!(read(kind, b, 6000, 6000).is_none());
             }
         }
     }

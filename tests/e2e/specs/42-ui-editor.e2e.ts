@@ -1,6 +1,16 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
-import { chooseMenuItem, createNote, loudTheme, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
+import {
+	chooseMenuItem,
+	createNote,
+	digest,
+	loudTheme,
+	openEditor,
+	paths,
+	press,
+	readNote,
+	withPlugin,
+} from "../ui-helpers";
 
 type Rect = [color: string, x: number, y: number, width: number, height: number];
 type Spot = [x: number, y: number];
@@ -519,5 +529,46 @@ describe("editing a picture", () => {
 		await $(".ims-editor").waitForDisplayed();
 		// On a phone the viewer slides away while the editor is already there.
 		await browser.waitUntil(async () => (await $$(".ims-wide-modal").length) === 1);
+	});
+
+	it("edits a 24 megapixel photo at its full size", async () => {
+		await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
+		await openEditor("photo.png");
+		await tool("light");
+		await slide("Brightness", 50);
+		await tool("cover");
+		await swatch("Black");
+		await stroke([0.25, 0.25], [0.75, 0.75]);
+		await save();
+		const { size, pixels } = await look("photo.png", [
+			[2856, 2142],
+			[300, 300],
+			[5400, 4000],
+		]);
+		expect(size).toEqual([5712, 4284]);
+		expect(pixels[0]).toEqual(BLACK);
+		expect(pixels[1]![0]).toBeGreaterThan(140);
+		expect(pixels[2]).toEqual(pixels[1]);
+	});
+
+	it("says so when the device cannot draw a picture this large, as an iPhone does", async () => {
+		await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
+		const before = await digest("photo.png");
+		const message = await withPlugin(async (plugin) => {
+			const context = CanvasRenderingContext2D.prototype;
+			const { fillRect } = context;
+			context.fillRect = function (...box) {
+				if (this.canvas.width * this.canvas.height <= 4096 * 4096) fillRect.apply(this, box);
+			};
+			try {
+				await plugin.edit(plugin.app.vault.getFileByPath("photo.png")!);
+			} finally {
+				context.fillRect = fillRect;
+			}
+			return [...document.querySelectorAll(".notice")].map((notice) => notice.textContent).join();
+		});
+		expect(message).toContain("too large to edit on this device");
+		expect(await $(".ims-editor").isExisting()).toBe(false);
+		expect(await digest("photo.png")).toBe(before);
 	});
 });
