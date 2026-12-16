@@ -1,6 +1,8 @@
 
 export function copy(kind: string, rgba: Uint8Array | number[], w: number, h: number): Uint8Array | undefined;
 
+export function keeps_marks(source: Uint8Array | number[], rendered: Uint8Array | number[], w: number): boolean;
+
 export function read(kind: string, b: Uint8Array | number[], w: number, h: number): Uint8Array | undefined;
 
 export function trace(data: Uint8Array | number[], w: number, quality: number): string | undefined;

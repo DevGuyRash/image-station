@@ -107,6 +107,180 @@ describe("Extra picture formats", () => {
 			]);
 		});
 	}
+	it("requires both a chosen type and permission before flattening a layered Photoshop file", async () => {
+		// ImageMagick RGB composite and two layers (green and blue).
+		const results = await browser.executeObsidian(
+			async ({ app }, encoded, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)).buffer;
+				const results = [];
+				for (const type of ["smart", "png"] as const)
+					for (const drawings of [false, true]) {
+						const out = await engine.optimize(bytes, "work.psd", { ...recipe, type, drawings });
+						results.push(out.status === "optimized" ? out.kind : out.reason);
+					}
+				return results;
+			},
+			"OEJQUwABAAAAAAAAAAMAAAAIAAAADAAIAAMAAAAAAAAAAAAAAYYAAAF+AAIAAAAAAAAAAAAAAAgAAAAMAAMAAAAAACoAAQAAACoAAgAAACo4QklNbXJvbv8AAAAAAAAMAAAAAAAAAAACTDEAAAAAAAAAAAAAAAAIAAAADAADAAAAAAAqAAEAAAAqAAIAAAAqOEJJTW1yb27/AAAAAAAADAAAAAAAAAAAAkwyAAABAAMAAwADAAMAAwADAAMAA/UAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgAABAAMAAwADAAMAAwADAAMAA/WAgPWAgPWAgPWAgPWAgPWAgPWAgPWAgAABAAMAAwADAAMAAwADAAMAA/UAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgAABAAMAAwADAAMAAwADAAMAA/UAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgAABAAMAAwADAAMAAwADAAMAA/UAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgAABAAMAAwADAAMAAwADAAMAA/X/gPX/gPX/gPX/gPX/gPX/gPX/gPX/gAAAAAAAAQADAAMAAwADAAMAAwADAAMAAwADAAMAAwADAAMAAwADAAMAAwADAAMAAwADAAMAA/X/gPX/gPX/gPX/gPX/gPX/gPX/gPX/gPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgPUAgA==",
+			DEFAULT_RECIPE,
+		);
+		expect(results).toEqual(["editable", "editable", "editable", "png"]);
+	});
+
+	it("keeps all icon sizes unless explicitly converting the largest picture", async () => {
+		const results = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const pixels = new ImageData(32, 32);
+			pixels.data.fill(255);
+			const bytes = (await engine.encode(pixels, "png", null)).buffer;
+			const icon = await engine.copyAs([{ bytes, name: "flat.png" }], "ico");
+			const results = [];
+			for (const type of ["smart", "webp"] as const)
+				for (const detail of ["every-pixel", "balanced"] as const) {
+					const out = await engine.optimize(icon.buffer, "copy.ico", { ...recipe, type, detail });
+					results.push(
+						out.status === "optimized"
+							? [out.kind, out.after.width, out.after.height, out.technique]
+							: out.status,
+					);
+				}
+			return results;
+		}, DEFAULT_RECIPE);
+		expect(results).toEqual(["unchanged", "unchanged", "unchanged", ["webp", 256, 256, "WebP"]]);
+	});
+
+	it("sends one picture at a time to the PDF worker", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const pixels = new ImageData(32, 32);
+			const source = await engine.encode(pixels, "png", null);
+			const pages = Array.from({ length: 12 }, (_, i) => ({ name: i + ".png", bytes: source.slice().buffer }));
+			const post = Worker.prototype.postMessage;
+			const batches: number[] = [];
+			// Count original file buffers crossing the real worker boundary.
+			Worker.prototype.postMessage = new Proxy(post, {
+				apply(target, worker, args) {
+					let count = 0;
+					JSON.stringify(args[0], (_, value: unknown) => {
+						if (value instanceof ArrayBuffer) count++;
+						return value;
+					});
+					if (count) batches.push(count);
+					return Reflect.apply(target, worker, args);
+				},
+			});
+			try {
+				const pdf = await engine.copyAs(pages, "pdf");
+				return [new TextDecoder().decode(pdf).includes("/Count 12"), batches];
+			} finally {
+				Worker.prototype.postMessage = post;
+			}
+		});
+		expect(result).toEqual([true, Array(12).fill(1)]);
+	});
+
+	it("displays a tagged red sample in every copy, conversion and editor output", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(64, 64);
+			const ctx = canvas.getContext("2d", { colorSpace: "display-p3" })!;
+			ctx.fillStyle = "red";
+			ctx.fillRect(8, 8, 48, 48);
+			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
+			const view = new OffscreenCanvas(64, 64).getContext("2d", { willReadFrequently: true })!;
+			const rows: Record<string, number[]> = {};
+			async function sample(key: string, blob: Blob) {
+				const bitmap = await createImageBitmap(blob);
+				view.clearRect(0, 0, 64, 64);
+				view.drawImage(bitmap, 0, 0, 64, 64);
+				bitmap.close();
+				rows[key] = [...view.getImageData(32, 32, 1, 1).data];
+			}
+			await sample("original", new Blob([bytes]));
+			for (const type of ["png", "webp", "avif", "jpeg", "gif", "svg"] as const) {
+				if (type !== "gif" && type !== "svg") {
+					const output = await engine.encode(
+						ctx.getImageData(0, 0, 64, 64, { colorSpace: "display-p3" }),
+						type,
+						95,
+					);
+					await sample("editor-" + type, new Blob([output]));
+				}
+				// Ask for PNG from another type so that the savings threshold cannot skip it.
+				const input =
+					type === "png"
+						? await (await canvas.convertToBlob({ type: "image/webp", quality: 1 })).arrayBuffer()
+						: bytes;
+				const out = await engine.optimize(input, type === "png" ? "red.webp" : "red.png", {
+					...recipe,
+					type,
+					detail: type === "gif" || type === "svg" ? "balanced" : type === "png" ? "every-pixel" : "number",
+					quality: 95,
+					minSavingPercent: 0,
+				});
+				if (out.status === "optimized")
+					await sample(type, await engine.preview(out.bytes.buffer, "red." + type, 64));
+				else throw new Error(type + " " + out.reason);
+			}
+			for (const type of ["bmp", "ico", "tiff", "jxl", "pdf"] as const) {
+				const out = await engine.copyAs([{ bytes, name: "red.png" }], type);
+				if (type === "pdf") {
+					const text = new TextDecoder("latin1").decode(out);
+					const start = text.indexOf("stream\n", text.indexOf("/FlateDecode")) + 7;
+					const rgb = new Uint8Array(
+						await new Response(
+							new Blob([out.slice(start, text.indexOf("\nendstream", start))])
+								.stream()
+								.pipeThrough(new DecompressionStream("deflate")),
+						).arrayBuffer(),
+					);
+					const offset = (32 * 64 + 32) * 3;
+					rows.pdf = [...rgb.slice(offset, offset + 3), 255];
+				} else {
+					await sample(type, await engine.preview(out.buffer, "red." + type, 64));
+					if (type === "ico") {
+						const v = new DataView(out.buffer);
+						for (let i = 0; i < 7; i++) {
+							const start = v.getUint32(18 + 16 * i, true);
+							const length = v.getUint32(14 + 16 * i, true);
+							await sample("ico-" + i, new Blob([out.slice(start, start + length)]));
+						}
+					}
+				}
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		const wrong = Object.entries(result).filter(([, p]) => p[0]! < 245 || p[1]! > 10 || p[2]! > 10 || p[3] !== 255);
+		expect(wrong).toEqual([]);
+	});
+
+	it("keeps JPEG samples and tells PDF readers how to display their colours", async () => {
+		const encoded = await browser.executeObsidian(async ({ app }) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(64, 64);
+			const ctx = canvas.getContext("2d", { colorSpace: "display-p3" })!;
+			ctx.fillStyle = "red";
+			ctx.fillRect(0, 0, 64, 64);
+			const jpeg = await (await canvas.convertToBlob({ type: "image/jpeg", quality: 1 })).arrayBuffer();
+			const pdf = await engine.copyAs([{ bytes: jpeg, name: "red.jpg" }], "pdf");
+			return [jpeg, pdf.buffer].map((b) => btoa(String.fromCharCode(...new Uint8Array(b))));
+		});
+		const jpeg = Buffer.from(encoded[0]!, "base64"),
+			pdf = Buffer.from(encoded[1]!, "base64");
+		expect(jpeg.includes("ICC_PROFILE")).toBe(true);
+		expect(pdf.includes(jpeg.subarray(jpeg.indexOf(Buffer.from([255, 218]))))).toBe(true);
+		if (!spawnSync("pdftoppm", ["-v"]).error) {
+			const rendered = execFileSync("pdftoppm", ["-singlefile", "-r", "96", "-"], { input: pdf });
+			const center = rendered.subarray(-64 * 32 * 3 + 32 * 3);
+			expect(Math.max(255 - center[0]!, center[1]!, center[2]!)).toBeLessThan(12);
+		}
+		expect(pdf.includes("/ICCBased")).toBe(true);
+	});
 	it("maps packed palette entries and refuses a second TIFF page", async () => {
 		const result = await browser.executeObsidian(
 			async ({ app }, source, sample) => {
@@ -180,7 +354,10 @@ describe("Extra picture formats", () => {
 			DEFAULT_RECIPE,
 		);
 		const output = (name: string) => Buffer.from(copies[name]!, "base64");
-		expect(output("pdf").includes(jpeg)).toBe(true);
+		const pdf = output("pdf");
+		expect(pdf.includes("Test-camera")).toBe(false);
+		expect(pdf.includes(jpeg.subarray(jpeg.indexOf(Buffer.from([255, 218]))))).toBe(true);
+		expect(pdf.toString("latin1")).toContain("0 -60 38 0 0 60 cm /I Do Q");
 		expect(output("pdf").toString("latin1")).toContain("/Count 2");
 		expect(output("bmp").readUInt32LE(66)).toBe(0xff000000);
 		expect(output("ico").readUInt16LE(4)).toBe(7);
@@ -192,6 +369,21 @@ describe("Extra picture formats", () => {
 			if (available("file"))
 				for (const kind of ["bmp", "ico", "pdf", "tiff", "jxl"])
 					expect(execFileSync("file", ["-b", path(kind)], { encoding: "utf8" })).not.toContain("empty");
+			if (available("pdftoppm")) {
+				// With EXIF orientation applied the red half is above the blue half.
+				const page = execFileSync("pdftoppm", [
+					"-f",
+					"2",
+					"-singlefile",
+					"-scale-to-x",
+					"50",
+					"-scale-to-y",
+					"80",
+					path("pdf"),
+				]).subarray(-50 * 80 * 3);
+				expect(page[3 * (10 * 50 + 25)]).toBeGreaterThan(240);
+				expect(page[3 * (70 * 50 + 25) + 2]).toBeGreaterThan(240);
+			}
 			if (available("pdfinfo"))
 				expect(execFileSync("pdfinfo", [path("pdf")], { encoding: "utf8" })).toMatch(/Pages:\s+2/);
 			if (available("djxl")) execFileSync("djxl", [path("jxl"), path("png"), "--num_threads=1"]);
@@ -332,5 +524,124 @@ describe("Vector tracing", () => {
 			return samples;
 		}, DEFAULT_RECIPE);
 		expect(result).toEqual([true, true, true, true]);
+	});
+});
+
+describe("Protecting original detail", () => {
+	it("requires a chosen type for HDR and EXR and never claims to keep their full precision", async () => {
+		const rows = await browser.executeObsidian(
+			async ({ app }, samples, recipe) => {
+				const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+					.plugins["image-station"]!;
+				const rows = [];
+				for (const [name, file] of Object.entries(samples)) {
+					const bytes = Uint8Array.from(atob(file), (c) => c.charCodeAt(0)).buffer;
+					for (const type of ["smart", "keep", "webp"] as const) {
+						const out = await engine.optimize(bytes, name, { ...recipe, type });
+						rows.push(out.status === "optimized" ? out.technique : out.status);
+					}
+				}
+				return rows;
+			},
+			{ "page.hdr": files.hdr!, "page.exr": files.exr! },
+			DEFAULT_RECIPE,
+		);
+		expect(rows).toEqual(["unchanged", "unchanged", "WebP", "unchanged", "unchanged", "WebP"]);
+	});
+	it("declines a trace that loses small lettering or borrows the colour of a nearby shape", async () => {
+		const rows = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const ctx = new OffscreenCanvas(1920, 1080).getContext("2d", { willReadFrequently: true })!;
+			const rows = [];
+			for (const bar of ["white", "#cceeff", "#0044cc"]) {
+				ctx.fillStyle = "white";
+				ctx.fillRect(0, 0, 1920, 1080);
+				ctx.fillStyle = bar;
+				ctx.fillRect(0, 0, 1920, 60);
+				ctx.font = "15px sans-serif";
+				for (let i = 0; i < 4; i++) {
+					ctx.fillStyle = i === 3 ? "red" : bar === "#0044cc" ? "#333" : "black";
+					ctx.fillText("Line 12. Pick up at 4 pm.", 90, 120 + 30 * i);
+				}
+				const input = await (await ctx.canvas.convertToBlob()).arrayBuffer();
+				const out = await engine.optimize(input, "page.png", { ...recipe, type: "svg" });
+				if (out.status === "unchanged") {
+					rows.push(out.reason);
+					continue;
+				}
+				const bitmap = await createImageBitmap(await engine.preview(out.bytes.buffer, "page.svg", 1920));
+				ctx.clearRect(0, 0, 1920, 1080);
+				ctx.drawImage(bitmap, 0, 0);
+				bitmap.close();
+				const ink = [];
+				for (let i = 0; i < 4; i++) {
+					const data = ctx.getImageData(85, 104 + 30 * i, 200, 20).data;
+					let count = 0;
+					for (let j = 0; j < data.length; j += 4)
+						if (
+							data[j + 3]! > 220 &&
+							data[j + 1]! < 90 &&
+							data[j + 2]! < 90 &&
+							(i === 3 ? data[j]! > 190 : data[j]! < 90)
+						)
+							count++;
+					ink.push(count);
+				}
+				rows.push(ink);
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		for (const row of rows) {
+			if (row === "unsupported") continue;
+			expect(Array.isArray(row) && row.length === 4 && row.every((count) => count >= 75)).toBe(true);
+		}
+	});
+	it("rejects a JPEG page without a scan", async () => {
+		const original = readFileSync("tests/fixtures/engine/oriented.jpg");
+		const truncated = Buffer.concat([
+			original.subarray(0, original.indexOf(Buffer.from([255, 218]))),
+			Buffer.from([255, 217]),
+		]);
+		const rejected = await browser.executeObsidian(async ({ app }, encoded) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)).buffer;
+			try {
+				await engine.copyAs([{ bytes, name: "incomplete.jpg" }], "pdf");
+				return false;
+			} catch {
+				return true;
+			}
+		}, truncated.toString("base64"));
+		expect(rejected).toBe(true);
+	});
+	it("writes more than 48 megapixels of pages one at a time", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(2500, 2000);
+			const ctx = canvas.getContext("2d")!;
+			ctx.fillStyle = "blue";
+			ctx.fillRect(0, 0, 2500, 2000);
+			const jpeg = await (await canvas.convertToBlob({ type: "image/jpeg" })).arrayBuffer();
+			const png = await (await canvas.convertToBlob()).arrayBuffer();
+			const pages = Array.from({ length: 11 }, (_, i) => ({
+				bytes: i === 5 ? png : jpeg,
+				name: i === 5 ? "a.png" : "a.jpg",
+			}));
+			try {
+				const pdf = await engine.copyAs(pages, "pdf");
+				const text = new TextDecoder("latin1").decode(pdf);
+				return [
+					text.includes("/Count 11"),
+					text.split("/DCTDecode").length - 1,
+					text.split("/FlateDecode").length - 1,
+				];
+			} catch (error) {
+				return String(error);
+			}
+		});
+		expect(result).toEqual([true, 10, 1]);
 	});
 });

@@ -1,9 +1,22 @@
 import { Platform } from "obsidian";
 import { PictureError, type EngineCallOptions, type PictureEngine, type OptimizeOutcome } from "../contracts";
 import source from "worker:./worker";
-import { dimensions, type Render, type Reply, type Retouch, type Task, type Result } from "./protocol";
+import {
+	dimensions,
+	type Picture,
+	type WorkerRequest,
+	type Reply,
+	type Retouch,
+	type Task,
+	type Result,
+} from "./protocol";
 
-async function render(request: Render, signal: AbortSignal) {
+async function respond(request: WorkerRequest, signal: AbortSignal, pictures?: Picture[]) {
+	if (request.op === "page") {
+		const picture = pictures?.[request.index];
+		if (!picture) throw new Error();
+		return picture;
+	}
 	const canvas = createEl("canvas");
 	const colorSpace = request.op === "read" ? request.colorSpace : request.pixels.colorSpace;
 	const ctx = canvas.getContext("2d", { colorSpace });
@@ -39,6 +52,7 @@ async function render(request: Render, signal: AbortSignal) {
 
 interface Job {
 	task: Task;
+	pictures?: Picture[];
 	resolve: (value: Result) => void;
 	reject: (reason: Error) => void;
 	detach: () => void;
@@ -82,7 +96,16 @@ export function createEngine(): PictureEngine {
 				const controller = new AbortController();
 				const fail = () =>
 					finish(new PictureError("This picture could not be processed. It may be damaged or too large."));
-				const timer = window.setTimeout(fail, 60000);
+				// A codec call can outlast the search. Keep the latest checked file
+				// on this side of the worker so a timed-out encode cannot erase it.
+				let candidate: OptimizeOutcome | undefined;
+				const outOfTime = () => {
+					if (!candidate)
+						return finish(new PictureError("This took too long, so it was stopped. Try a smaller copy."));
+					worker.terminate();
+					finish(candidate, false);
+				};
+				let timer = window.setTimeout(outOfTime, 60000);
 				const detach = job.detach;
 				job.detach = () => {
 					detach();
@@ -90,14 +113,14 @@ export function createEngine(): PictureEngine {
 					window.clearTimeout(timer);
 					worker.onmessage = worker.onerror = worker.onmessageerror = null;
 				};
-				function finish(value: Result | Error) {
+				function finish(value: Result | Error, reuse = true) {
 					if (!active.delete(job)) return;
 					job.detach();
 					if (value instanceof Error) {
 						worker.terminate();
 						job.reject(value);
 					} else {
-						idle.push(worker);
+						if (reuse) idle.push(worker);
 						// Release WASM heaps after a batch, particularly on memory-constrained devices.
 						window.clearTimeout(retire);
 						retire = window.setTimeout(releaseIdle, mobile ? 5000 : 30000);
@@ -107,10 +130,17 @@ export function createEngine(): PictureEngine {
 				}
 				worker.onerror = worker.onmessageerror = fail;
 				worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-					if ("render" in data) {
-						void render(data.render, controller.signal)
+					if ("candidate" in data) {
+						candidate = data.candidate;
+					} else if ("request" in data) {
+						// Each page of a PDF gets the time that a picture of its own would.
+						if (data.request.op === "page") {
+							window.clearTimeout(timer);
+							timer = window.setTimeout(outOfTime, 60000);
+						}
+						void respond(data.request, controller.signal, job.pictures)
 							.then((result) => {
-								if (active.has(job)) worker.postMessage({ rendered: result });
+								if (active.has(job)) worker.postMessage({ response: result });
 							})
 							.catch(fail);
 					} else if ("result" in data && data.result instanceof Uint8Array && isRetouch(job.task)) {
@@ -139,7 +169,7 @@ export function createEngine(): PictureEngine {
 		job.reject(new DOMException("Cancelled", "AbortError"));
 		pump();
 	}
-	function run<T extends Result>(task: Task, options?: EngineCallOptions): Promise<T> {
+	function run<T extends Result>(task: Task, options?: EngineCallOptions, pictures?: Picture[]): Promise<T> {
 		return new Promise<T>((resolve, reject) => {
 			const signal = options?.signal;
 			if (disposed || signal?.aborted) throw new DOMException("Cancelled", "AbortError");
@@ -150,19 +180,18 @@ export function createEngine(): PictureEngine {
 					throw new PictureError("This picture is too large to save safely. Try a smaller copy.");
 				}
 			}
-			const sizes =
-				task.op === "copyAs"
-					? task.pictures.map(({ bytes }) => bytes.byteLength)
-					: "bytes" in task
-						? [task.bytes.byteLength]
-						: [];
-			if (sizes.some((size) => size > (mobile ? 24 : 64) * 1024 * 1024))
+			const maxBytes = (mobile ? 24 : 64) * 1024 * 1024;
+			if (
+				("bytes" in task && task.bytes.byteLength > maxBytes) ||
+				pictures?.some((p) => p.bytes.byteLength > maxBytes)
+			)
 				throw new PictureError("This picture is too large to open safely. Try a smaller copy.");
 			if (pending.size >= 512)
 				throw new PictureError("Too many pictures are waiting. Try again after this batch.");
 			const abort = () => cancel(job);
 			const job: Job = {
 				task,
+				pictures,
 				resolve: resolve as Job["resolve"],
 				reject,
 				detach: () => signal?.removeEventListener("abort", abort),
@@ -183,7 +212,7 @@ export function createEngine(): PictureEngine {
 		},
 		preview: (bytes, name, edge, o) => run({ op: "preview", bytes, name, edge }, o),
 		encode: (pixels, format, quality, o) => run({ op: "encode", pixels, format, quality }, o),
-		copyAs: (pictures, format, o) => run({ op: "copyAs", pictures, format }, o),
+		copyAs: (pictures, format, o) => run({ op: "copyAs", count: pictures.length, format }, o, pictures),
 		develop: (pixels, development, o) => run({ op: "develop", pixels, development }, o),
 		suggestTone: (pixels, o) => run({ op: "suggestTone", pixels }, o),
 		cutOut: (pixels, cuts, o) => run({ op: "cutOut", pixels, cuts }, o),

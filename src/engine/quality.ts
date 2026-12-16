@@ -43,11 +43,12 @@ export function classify(image: ImageData) {
 
 // Cheap early exit on photos. On small palettes an exact WebP can beat
 // even a low-quality lossy version, especially for diagrams and icons.
-export function fewColours(image: ImageData) {
+export function fewColours(image: ImageData, ignoreBits = 0) {
+	const mask = ((255 << ignoreBits) & 255) * 0x01010101;
 	const colors = new Set<number>();
 	const pixels = new Uint32Array(image.data.buffer, image.data.byteOffset, image.data.length / 4);
 	for (let i = 0; i < pixels.length; i++) {
-		colors.add(pixels[i]!);
+		colors.add(pixels[i]! & mask);
 		if (colors.size > 256) return false;
 	}
 	return true;
@@ -56,18 +57,18 @@ export function fewColours(image: ImageData) {
 // Sample at native resolution. Downscaling before encoding would hide the
 // strokes, texture and colour boundaries whose survival we want to test.
 // Even origins and 32px tiles preserve the codec's chroma and block alignment.
-export function patches(image: ImageData) {
+export function patches(image: ImageData, side = 32) {
 	if (image.width * image.height <= 128 * 128) return image;
 	function origins(n: number) {
-		const count = Math.max(1, Math.min(4, Math.floor(n / 32)));
+		const count = Math.max(1, Math.min(4, Math.floor(n / side)));
 		return Array.from({ length: count }, (_, i) =>
-			Math.max(0, 16 * Math.floor((((i + 0.5) * n) / count - 16) / 16)),
+			Math.max(0, 16 * Math.floor((((i + 0.5) * n) / count - side / 2) / 16)),
 		);
 	}
 	const xs = origins(image.width),
 		ys = origins(image.height);
-	const w = Math.min(image.width, 32),
-		h = Math.min(image.height, 32);
+	const w = Math.min(image.width, side),
+		h = Math.min(image.height, side);
 	const out = new ImageData(xs.length * w, ys.length * h, { colorSpace: image.colorSpace });
 	for (const [j, y] of ys.entries())
 		for (const [i, x] of xs.entries()) {

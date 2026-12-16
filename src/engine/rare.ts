@@ -160,7 +160,17 @@ export function rareHeader(b: Bytes, name: string): Rare | null {
 			if (id === 1028) h.camera = true;
 			i = p + 4 + length + (length % 2);
 		}
-		h.extra = v.getUint32(end) > 0;
+		const layers = v.getUint32(end);
+		requireValid(end + 4 + layers <= b.length);
+		h.extra = layers > 0;
+		if (layers) {
+			// The signed count can be negative when the composite has transparency.
+			// Deep documents may keep their layers in additional tagged blocks.
+			requireValid(layers >= 4);
+			const info = v.getUint32(end + 4);
+			requireValid(info + 4 <= layers && (!info || info >= 2));
+			h.editable = h.deep || (info > 0 && Math.abs(v.getInt16(end + 8)) > 1);
+		}
 		return h;
 	}
 	if (b[0] === 255 && b[1] === 10) return jxl(b, false);

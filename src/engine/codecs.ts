@@ -9,7 +9,7 @@ import makeHeif from "libheif-js/libheif-wasm/libheif.js";
 import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
 import { orient } from "./tiff";
 import type { StillFormat } from "../contracts";
-import { dimensions, type Bytes, type Render } from "./protocol";
+import { dimensions, type Bytes, type Picture, type ResponseData, type WorkerRequest } from "./protocol";
 import { requireValid, png, join, string } from "./binary";
 import { orientation, type Header } from "./container";
 import { readRare } from "./formats";
@@ -47,14 +47,17 @@ async function heic(b: Bytes, mobile: boolean) {
 	}
 }
 
-let resume: ((result: ImageData | Blob) => void) | undefined;
-function request<T extends ImageData | Blob>(render: Render) {
+let resume: ((result: ResponseData) => void) | undefined;
+function request<T extends ResponseData>(message: WorkerRequest) {
 	return new Promise<T>((resolve) => {
 		resume = resolve as typeof resume;
-		self.postMessage({ render });
+		self.postMessage({ request: message });
 	});
 }
-export function rendered(result: ImageData | Blob) {
+export function requestPage(index: number) {
+	return request<Picture>({ op: "page", index });
+}
+export function resumeRequest(result: ResponseData) {
 	resume?.(result);
 	resume = undefined;
 }
@@ -103,6 +106,17 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind))
 		return readRare(b, h, mobile);
 
+	// Browser choices vary when several images share one directory. Give
+	// the decoder only the largest entry, including for bitmap-based icons.
+	if (h.kind === "ico" && h.extra && h.iconEntry) {
+		const entry = b.slice(h.iconEntry, h.iconEntry + 16);
+		const v = new DataView(entry.buffer);
+		const start = v.getUint32(12, true),
+			end = start + v.getUint32(8, true);
+		requireValid(end <= b.length);
+		v.setUint32(12, 22, true);
+		b = join(new Uint8Array([0, 0, 1, 0, 1, 0]), entry, b.subarray(start, end));
+	}
 	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
 	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
 		return request<ImageData>({ op: "read", blob, colorSpace });

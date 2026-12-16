@@ -789,6 +789,13 @@ describe("Camera details", () => {
 				chunk("IDAT", new Uint8Array(packed)),
 				chunk("IEND", new Uint8Array()),
 			]).arrayBuffer();
+			const limited = await engine.optimize(picture.slice(0), "a", {
+				...recipe,
+				detail: "every-pixel",
+				maxEdge: 32,
+			});
+			if (limited.status === "optimized")
+				throw new Error("Returned " + limited.after.width + " pixels for a 32 pixel limit");
 			const exact = await engine.optimize(picture.slice(0), "a", { ...recipe, detail: "every-pixel" });
 			const smart = await engine.optimize(picture.slice(0), "a", { ...recipe, minSavingPercent: 0 });
 			if (exact.status !== "optimized") throw new Error(exact.reason);
@@ -829,6 +836,82 @@ describe("Camera details", () => {
 });
 
 describe("Compression choices", () => {
+	it("fits irregular black and white detail losslessly before reducing the dimensions", async () => {
+		const results = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(800, 800);
+			let seed = 17;
+			for (let i = 0; i < image.data.length; i += 4) {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				const c = seed >>> 31 ? 255 : 0;
+				image.data.set([c, c, c, 255], i);
+			}
+			const bytes = (
+				await engine.copyAs(
+					[{ bytes: (await engine.encode(image, "png", null)).buffer, name: "dots.png" }],
+					"bmp",
+				)
+			).buffer;
+			const rows = [];
+			for (const type of ["webp", "smart"] as const) {
+				const out = await engine.optimize(bytes, "dots.bmp", {
+					...recipe,
+					type,
+					detail: "size",
+					targetBytes: 100000,
+				});
+				if (out.status !== "optimized") throw new Error(out.reason);
+				const bitmap = await createImageBitmap(new Blob([out.bytes]));
+				const ctx = new OffscreenCanvas(800, 800).getContext("2d")!;
+				ctx.drawImage(bitmap, 0, 0);
+				rows.push([
+					bitmap.width,
+					bitmap.height,
+					out.bytes.length <= 100000,
+					ctx.getImageData(0, 0, 800, 800).data.every((c, i) => c === image.data[i]),
+				]);
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		expect(results).toEqual([
+			[800, 800, true, true],
+			[800, 800, true, true],
+		]);
+	});
+
+	it("fits a full-size palette when lossless files miss the budget", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(800, 800);
+			let seed = 17;
+			// Over 256 colours, all within seven steps of either black or white.
+			for (let i = 0; i < image.data.length; i += 4) {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				const c = seed >>> 31 ? 248 : 0;
+				image.data.set([c + (seed & 7), c + ((seed >>> 3) & 7), c + ((seed >>> 6) & 7), 255], i);
+			}
+			const input = await engine.encode(image, "png", null);
+			const out = await engine.optimize(input.buffer, "dots.png", {
+				...recipe,
+				detail: "size",
+				targetBytes: 100000,
+			});
+			if (out.status !== "optimized") throw new Error(out.reason);
+			const bitmap = await createImageBitmap(new Blob([out.bytes]));
+			const ctx = new OffscreenCanvas(800, 800).getContext("2d")!;
+			ctx.drawImage(bitmap, 0, 0);
+			return [
+				bitmap.width,
+				bitmap.height,
+				out.bytes.length <= 100000,
+				ctx.getImageData(0, 0, 800, 800).data.every((c, i) => Math.abs(c - image.data[i]!) <= 7),
+			];
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual([800, 800, true, true]);
+	});
+
 	it("replaces JPEG Huffman tables without changing a displayed sample or camera tag", async () => {
 		// oriented.jpg with standard tables from jpegtran -copy all (no optimization).
 		const standard =
@@ -853,7 +936,19 @@ describe("Compression choices", () => {
 				}
 				const original = await pixels(source),
 					packed = await pixels(out.bytes);
+				const fit = await engine.optimize(source.buffer, "photo.jpg", {
+					...recipe,
+					type: "jpeg",
+					keepMetadata: true,
+					detail: "size",
+					targetBytes: out.bytes.length,
+				});
+				if (fit.status !== "optimized") throw new Error(fit.reason);
+				const budgeted = await pixels(fit.bytes);
 				return [
+					fit.bytes.length <= out.bytes.length &&
+						budgeted.length === original.length &&
+						budgeted.every((v, i) => v === original[i]),
 					out.kind,
 					out.bytes.length < source.length,
 					out.after.width,
@@ -865,7 +960,7 @@ describe("Compression choices", () => {
 			standard,
 			DEFAULT_RECIPE,
 		);
-		expect(result).toEqual(["jpeg", true, 50, 80, true, true]);
+		expect(result).toEqual([true, "jpeg", true, 50, 80, true, true]);
 	});
 	it("fits a byte ceiling, tries quality before scaling, and keeps normal candidates in thorough mode", async () => {
 		const result = await browser.executeObsidian(async ({ app }, recipe) => {
@@ -1074,5 +1169,208 @@ describe("Choosing a quality for the picture", () => {
 			return rows;
 		}, DEFAULT_RECIPE);
 		expect(result).toEqual(Array(2).fill(["webp", 480, 320, true, true, true]));
+	});
+});
+
+describe("Large pictures", () => {
+	it("obscures large text in the saved PNG and agrees with the quarter-size preview", async () => {
+		const results = await browser.executeObsidian(async ({ app }) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(4000, 1900),
+				ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+			ctx.fillStyle = "white";
+			ctx.fillRect(0, 0, 4000, 1900);
+			ctx.fillStyle = "black";
+			ctx.font = "60px sans-serif";
+			ctx.fillText("Account 0123456789", 140, 175);
+			ctx.fillText("Sample 0123456789", 140, 375);
+			const preview = new OffscreenCanvas(1000, 475).getContext("2d", { willReadFrequently: true })!;
+			preview.imageSmoothingQuality = "high";
+			preview.drawImage(canvas, 0, 0, 1000, 475);
+			const tone = {
+				brightness: 0,
+				contrast: 0,
+				highlights: 0,
+				shadows: 0,
+				saturation: 0,
+				warmth: 0,
+				tint: 0,
+				sharpness: 0,
+				sepia: 0,
+				invert: false,
+			};
+			const settings = (scale: number) => ({
+				tone,
+				scale,
+				hidden: (["blur", "pixelate"] as const).map((how, i) => ({
+					x: 100 * scale,
+					y: (100 + 200 * i) * scale,
+					width: 800 * scale,
+					height: 100 * scale,
+					how,
+				})),
+			});
+			const small = await engine.develop(preview.getImageData(0, 0, 1000, 475), settings(0.25));
+			const full = await engine.develop(ctx.getImageData(0, 0, 4000, 1900), settings(1));
+			const saved = await engine.encode(full, "png", null);
+			const bitmap = await createImageBitmap(new Blob([saved]));
+			preview.drawImage(bitmap, 0, 0, 1000, 475);
+			bitmap.close();
+			const scaled = preview.getImageData(0, 0, 1000, 475);
+			const rows = [];
+			for (const top of [25, 75]) {
+				let darkest = 255,
+					delta = 0;
+				for (let y = top; y < top + 25; y++)
+					for (let x = 25; x < 225; x++) {
+						const i = (y * 1000 + x) * 4;
+						darkest = Math.min(darkest, scaled.data[i]!);
+						delta += Math.abs(scaled.data[i]! - small.data[i]!);
+					}
+				rows.push([darkest, delta / 5000]);
+			}
+			return rows;
+		});
+		console.log("Covered text minimum intensity and mean preview difference", results);
+		for (const [darkest, delta] of results) {
+			expect(darkest).toBeGreaterThan(180);
+			expect(delta).toBeLessThan(6);
+		}
+	});
+
+	it("returns a checked file under budget if the worker timer expires during refinement", async () => {
+		const row = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const image = new ImageData(1024, 1024);
+			let seed = 11;
+			for (let i = 0; i < image.data.length; i += 4) {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				image.data.set([seed >>> 24, (seed >>> 16) & 255, (seed >>> 8) & 255, 255], i);
+			}
+			const input = await engine.encode(image, "png", null);
+			const timer = window.setTimeout,
+				post = Worker.prototype.postMessage;
+			let expire: (() => void) | undefined;
+			let expired = false;
+			window.setTimeout = new Proxy(timer, {
+				apply(target, self, args) {
+					if (args[1] === 60000) expire = args[0];
+					return Reflect.apply(target, self, args);
+				},
+			});
+			Worker.prototype.postMessage = new Proxy(post, {
+				apply(target, worker, args) {
+					if (args[0]?.task?.op === "optimize")
+						worker.addEventListener(
+							"message",
+							({ data }: MessageEvent) => {
+								if (data.candidate && expire) {
+									expired = true;
+									expire();
+								}
+							},
+							{ once: true },
+						);
+					return Reflect.apply(target, worker, args);
+				},
+			});
+			try {
+				const out = await engine.optimize(input.buffer, "noise.png", {
+					...recipe,
+					detail: "size",
+					targetBytes: 200000,
+				});
+				if (out.status !== "optimized") return [expired, out.reason];
+				const bitmap = await createImageBitmap(new Blob([out.bytes]));
+				return [expired, out.bytes.length <= 200000, bitmap.width, bitmap.height];
+			} finally {
+				window.setTimeout = timer;
+				Worker.prototype.postMessage = post;
+			}
+		}, DEFAULT_RECIPE);
+		expect(row).toEqual([true, true, 1024, 1024]);
+	});
+
+	it("gives every page its own time, and does not call a slow picture damaged", async () => {
+		const result = await browser.executeObsidian(async ({ app }) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const { buffer } = await engine.encode(new ImageData(8, 8), "png", null);
+			const timer = window.setTimeout;
+			const clocks: (() => void)[] = [];
+			window.setTimeout = new Proxy(timer, {
+				apply(target, self, args) {
+					if (args[1] === 60000) clocks.push(args[0]);
+					return Reflect.apply(target, self, args);
+				},
+			});
+			try {
+				await engine.copyAs(
+					[1, 2, 3].map((page) => ({ bytes: buffer.slice(0), name: `${page}.png` })),
+					"pdf",
+				);
+				const started = clocks.length;
+				const slow = engine.preview(buffer.slice(0), "slow.png", 8).then(() => "", String);
+				clocks[started]!();
+				return [started, await slow];
+			} finally {
+				window.setTimeout = timer;
+			}
+		});
+		expect(result[0]).toBe(4);
+		expect(result[1]).toContain("took too long");
+	});
+});
+
+describe("SVG size search", () => {
+	it("never offers an embedded bitmap as the timeout result for the whole drawing", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(256, 256);
+			const ctx = canvas.getContext("2d")!;
+			ctx.fillStyle = "black";
+			ctx.fillRect(0, 0, 256, 256);
+			ctx.fillStyle = "white";
+			ctx.fillRect(64, 64, 128, 128);
+			const blob = await canvas.convertToBlob();
+			if (blob.size < 512) throw new Error("Fixture already fits");
+			const encoded = btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+			const svg = new TextEncoder().encode(
+				'<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96"><image width="96" height="96" href="data:image/png;base64,' +
+					encoded +
+					'"/><rect x="100" width="40" height="40" fill="red"/></svg>',
+			);
+			const post = Worker.prototype.postMessage;
+			const stop = new AbortController();
+			const candidates: string[] = [];
+			Worker.prototype.postMessage = new Proxy(post, {
+				apply(target, worker, args) {
+					if (args[0]?.task?.op === "optimize")
+						worker.addEventListener(
+							"message",
+							({ data }: MessageEvent) => {
+								if (data.candidate) candidates.push(data.candidate.kind);
+							},
+							{ signal: stop.signal },
+						);
+					return Reflect.apply(target, worker, args);
+				},
+			});
+			try {
+				const out = await engine.optimize(svg.buffer, "chart.svg", {
+					...recipe,
+					detail: "size",
+					targetBytes: 512,
+				});
+				return [out.status === "optimized" ? out.kind : out.status, candidates];
+			} finally {
+				stop.abort();
+				Worker.prototype.postMessage = post;
+			}
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(["svg", []]);
 	});
 });

@@ -1,14 +1,14 @@
 import { cameraDetails } from "./tiff";
 import { openSVG, shrinkSVG, svgHasDetails } from "./svg";
-import { decode, encode, rendered, scale, matte } from "./codecs";
+import { decode, encode, requestPage, resumeRequest, scale, matte } from "./codecs";
 import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } from "./container";
 import { similarity, transparent, classify, fewColours, patches, assess } from "./quality";
 import { animation, stillGif } from "./animation";
 import { OUTPUT_FORMATS, targetType } from "../recipe";
-import { deepPNG, encodePNG, loadShrink } from "./shrink";
-import { copyAs, trace } from "./formats";
+import { deepPNG, encodePNG, loadShrink, samples } from "./shrink";
+import { copyAs, trace, load as loadFormats } from "./formats";
 import { contentBox, cutOut, develop, suggestTone } from "./retouch";
-import { dimensions, type Bytes, type Task, type Result } from "./protocol";
+import { dimensions, type Bytes, type ResponseData, type Task, type Result } from "./protocol";
 import type {
 	PictureInfo,
 	OptimizeOutcome,
@@ -35,7 +35,7 @@ function changed(
 	after: PictureInfo,
 	score: number | null,
 	technique: string,
-): OptimizeOutcome {
+): Extract<OptimizeOutcome, { status: "optimized" }> {
 	return {
 		status: "optimized",
 		bytes,
@@ -53,6 +53,7 @@ function unchanged(before: PictureInfo, reason: UnchangedReason): OptimizeOutcom
 function saves(original: number, output: number, r: Recipe) {
 	return output < original && (original - output) * 100 >= original * r.minSavingPercent;
 }
+type OnFit = (candidate: ReturnType<typeof changed>) => void;
 type Lossy = Exclude<StillFormat, "png">;
 type Level = Exclude<Detail, "number" | "size">;
 // The local score protects isolated marks. The distance sets the overall
@@ -75,9 +76,23 @@ async function optimize(
 	before: PictureInfo,
 	r: Recipe,
 	mobile: boolean,
+	onFit?: OnFit,
 ): Promise<OptimizeOutcome> {
+	if ((h.kind === "hdr" || h.kind === "exr") && !targetType(r)) return unchanged(before, "unsupported");
 	if (h.editable && !(targetType(r) && r.drawings)) return unchanged(before, "editable");
-	const result = await shrink(bytes, h, source, before, r, mobile);
+	if (h.kind === "ico" && h.extra && (!targetType(r) || r.detail === "every-pixel"))
+		return unchanged(before, "unsupported");
+	// Refiltering preserves all sixteen bits but cannot resize. Do not fall
+	// through to a metadata-only success at the wrong size either.
+	if (
+		h.kind === "png" &&
+		h.deep &&
+		r.detail === "every-pixel" &&
+		r.maxEdge &&
+		Math.max(before.width, before.height) > r.maxEdge
+	)
+		return unchanged(before, "unsupported");
+	const result = await shrink(bytes, h, source, before, r, mobile, onFit);
 	if (
 		result.status === "optimized" ||
 		r.detail === "size" ||
@@ -89,8 +104,68 @@ async function optimize(
 	const bare = r.detail === "every-pixel" && h.extra ? null : withoutDetails(bytes, h);
 	return bare ? changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed") : result;
 }
-// Search quality at a fixed size first. Only a miss at the bottom of the
-// quality range permits reducing the dimensions. Always resample the original.
+async function repackJPEG(
+	bytes: Bytes,
+	h: Header,
+	source: ImageData,
+	before: PictureInfo,
+	r: Recipe,
+	mobile: boolean,
+	maxBytes: number,
+) {
+	const base = r.keepMetadata ? bytes : withoutDetails(bytes, h);
+	const out = base && ((await loadShrink()).repack(base) as Bytes | undefined);
+	if (!out || out.length > maxBytes || !saves(bytes.length, out.length, r)) return;
+	const made = header(out),
+		checked = await decode(out, made, mobile);
+	if ((await similarity(source, checked)) === 1)
+		return changed(out, before, info(checked, made), 1, "JPEG, every pixel kept");
+}
+
+// A native-resolution sample estimates bytes per pixel. The first full
+// encode calibrates that estimate for the real scene and its metadata.
+async function fitLarge(
+	input: ImageData,
+	probe: ImageData,
+	kind: StillFormat,
+	high: number,
+	budget: number,
+	trial: (q: number) => Promise<number>,
+	hasWinner: () => boolean,
+) {
+	const sizes = new Map<number, number>();
+	async function estimate(q: number) {
+		const cached = sizes.get(q);
+		if (cached !== undefined) return cached;
+		const size = (await encode(probe, kind, q)).length;
+		sizes.set(q, size);
+		return size;
+	}
+
+	// AVIF spends a larger fraction of a small file on headers and edges
+	// between unrelated patches.
+	let allowance = ((kind === "avif" ? 1.2 : 1) * budget * probe.width * probe.height) / (input.width * input.height);
+	let low = 1;
+	for (let attempt = 0; low <= high && attempt < 2; attempt++) {
+		let left = low,
+			right = high;
+		while (left < right) {
+			const mid = (left + right + 1) >> 1;
+			if ((await estimate(mid)) <= allowance) left = mid;
+			else right = mid - 1;
+		}
+		const q = left;
+		const size = await trial(q);
+		if (size <= budget) {
+			if (size > budget * 0.9) return;
+			low = q + 1;
+		} else high = q - 1;
+		if (attempt === 0 && low <= high) allowance = (((await estimate(q)) * budget) / size) * 0.96;
+	}
+	// A sample cannot prove that the requested dimensions are impossible.
+	if (!hasWinner() && high >= 1) await trial(1);
+}
+
 async function fit(
 	bytes: Bytes,
 	h: Header,
@@ -99,6 +174,7 @@ async function fit(
 	r: Recipe,
 	mobile: boolean,
 	target: StillFormat | null,
+	onFit?: OnFit,
 ) {
 	const become = target !== null && target !== h.kind;
 	const budget = Math.min(
@@ -107,15 +183,18 @@ async function fit(
 	);
 	const kinds: StillFormat[] = target ? [target] : ["webp"];
 	if (!target && !before.animated && !(r.keepMetadata && before.hasMetadata)) kinds.push("avif");
-	if (
-		!become &&
-		bytes.length <= r.targetBytes &&
-		(!r.maxEdge || Math.max(source.width, source.height) <= r.maxEdge)
-	) {
-		if (r.keepMetadata || !before.hasMetadata) return unchanged(before, "already-small");
-		const bare = withoutDetails(bytes, h);
-		if (bare && bare.length <= r.targetBytes)
-			return changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed");
+	if (!become && (!r.maxEdge || Math.max(source.width, source.height) <= r.maxEdge)) {
+		const fits = bytes.length <= r.targetBytes;
+		if (fits && (r.keepMetadata || !before.hasMetadata)) return unchanged(before, "already-small");
+		if (!r.keepMetadata && before.hasMetadata) {
+			const bare = withoutDetails(bytes, h);
+			if (bare && bare.length <= (fits ? r.targetBytes : budget))
+				return changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed");
+		}
+		if (h.kind === "jpeg" && !h.extra) {
+			const packed = await repackJPEG(bytes, h, source, before, r, mobile, budget);
+			if (packed) return packed;
+		}
 	}
 	let edge = Math.min(r.maxEdge ?? Infinity, Math.max(source.width, source.height));
 	while (budget > 0) {
@@ -123,49 +202,99 @@ async function fit(
 		let best: OptimizeOutcome | undefined,
 			score = -1,
 			smallest = Infinity;
+		const alpha = transparent(pixels);
+		async function weigh(out: Bytes, kind: StillFormat, input: ImageData, quality = 0) {
+			if (r.keepMetadata) {
+				const dimensions = before.animated ? header(out) : pixels;
+				out = metadata(out, kind, h, dimensions.width, dimensions.height, before.animated || alpha);
+			}
+			smallest = Math.min(smallest, out.length);
+			if (out.length > budget) return out.length;
+			const made = header(out);
+			const decoded = before.animated ? null : await decode(out, made, mobile, input.colorSpace);
+			const match = decoded ? await similarity(input, decoded) : quality;
+			if (match > score) {
+				const after = decoded
+					? info(decoded, made)
+					: {
+							...before,
+							width: made.width,
+							height: made.height,
+							kind: made.kind,
+							hasMetadata: hasDetails(made),
+						};
+				best = changed(
+					out,
+					before,
+					after,
+					decoded ? match : null,
+					kind === "webp" ? "WebP" : kind.toUpperCase(),
+				);
+				score = match;
+				// Only publish files that have passed the byte and decode checks.
+				// Keep our own buffer to compare against later trials.
+				onFit?.(best);
+			}
+			return out.length;
+		}
+
+		// Lossless and indexed encoders have independent size curves. Even
+		// the lowest lossy quality can cost more than a perfect copy.
+		const large = !before.animated && pixels.width * pixels.height >= 1000000;
+		const sample = large ? patches(pixels, 96) : null;
+		// Avoid compressing a whole photograph losslessly at implausibly
+		// low rates. Test both exact and near-palette artwork first.
+		const photo = sample && !classify(sample).flat && !fewColours(sample, 3);
+		const tryExact =
+			!photo ||
+			budget >= pixels.width * pixels.height ||
+			((!target || target === "webp") &&
+				(await encode(sample, "webp", 100, true)).length * pixels.width * pixels.height <=
+					2 * budget * sample.width * sample.height);
+		if (!before.animated && tryExact) {
+			if (!target || target === "webp") {
+				await weigh(await encode(pixels, "webp", 100, true), "webp", pixels);
+				if (best && score === 1) return best;
+			}
+			if (!target) {
+				await weigh(await encode(pixels, "png", 100), "png", pixels);
+				if (best && score === 1) return best;
+				if (!h.profile && !fewColours(pixels)) {
+					for (const limit of [256, 128, 64, 32, 16, 8, 4, 2]) {
+						const palette = await encodePNG(pixels, limit);
+						if (!palette || (await weigh(palette, "png", pixels)) <= budget) break;
+					}
+				}
+			}
+		}
 		for (const kind of kinds) {
-			const alpha = transparent(pixels);
 			const input = kind === "jpeg" && alpha ? matte(pixels, r.matte) : pixels;
 			let low = 1,
-				high = 100;
+				high = !before.animated && kind === "webp" ? 99 : 100;
+			if (sample) {
+				// A second full-size encoder earns its cost when the first
+				// one missed or produced a visibly degraded picture.
+				if (kind === "avif" && score >= profiles.smallest.min) break;
+				const probe = input === pixels ? sample : matte(sample, r.matte);
+				await fitLarge(
+					input,
+					probe,
+					kind,
+					high,
+					budget,
+					async (q) => weigh(await encode(input, kind, q), kind, input, q),
+					() => !!best,
+				);
+				continue;
+			}
 			while (low <= high) {
-				// Probe the floor first so an impossible budget only costs one encode.
 				const q = low === 1 ? 1 : (low + high) >> 1;
-				let out = before.animated
+				const out = before.animated
 					? await animation(bytes, h, { ...r, maxEdge: edge }, q, 0, mobile)
 					: await encode(input, kind, q);
 				if (!out) return unchanged(before, "animation");
-				const dimensions = before.animated ? header(out) : pixels;
-				if (r.keepMetadata)
-					out = metadata(out, kind, h, dimensions.width, dimensions.height, before.animated || alpha);
-				smallest = Math.min(smallest, out.length);
-				if (out.length > budget) {
-					high = q - 1;
-					continue;
-				}
-				low = q + 1;
-				const made = header(out);
-				const decoded = before.animated ? null : await decode(out, made, mobile, input.colorSpace);
-				const match = decoded ? await similarity(input, decoded) : q;
-				if (match > score) {
-					const after = decoded
-						? info(decoded, made)
-						: {
-								...before,
-								width: made.width,
-								height: made.height,
-								kind: made.kind,
-								hasMetadata: hasDetails(made),
-							};
-					best = changed(
-						out,
-						before,
-						after,
-						decoded ? match : null,
-						kind === "webp" ? "WebP" : kind.toUpperCase(),
-					);
-					score = match;
-				}
+				if ((await weigh(out, kind, input, q)) <= budget) low = q + 1;
+				else high = q - 1;
 			}
 		}
 		if (best) return best;
@@ -181,6 +310,7 @@ async function shrink(
 	before: PictureInfo,
 	r: Recipe,
 	mobile: boolean,
+	onFit?: OnFit,
 ): Promise<OptimizeOutcome> {
 	const smart = r.type === "smart",
 		exact = r.detail === "every-pixel";
@@ -200,7 +330,7 @@ async function shrink(
 		)
 			return unchanged(before, "unsupported");
 
-		return fit(bytes, h, source, before, r, mobile, requested);
+		return fit(bytes, h, source, before, r, mobile, requested, onFit);
 	}
 	if (before.animated) {
 		const level = r.detail === "number" ? null : profiles[r.detail];
@@ -230,9 +360,12 @@ async function shrink(
 	if (r.type === "svg") {
 		if (r.detail === "number" || r.detail === "every-pixel" || h.kind === "svg")
 			return unchanged(before, "unsupported");
-		const out = await trace(await scale(source, r.maxEdge), r.detail);
+		const input = await scale(source, r.maxEdge);
+		const out = await trace(input, r.detail);
 		if (!out) return unchanged(before, "unsupported");
 		const svg = await openSVG(out, mobile);
+		if (!(await loadFormats()).keeps_marks(samples(input), samples(svg.pixels), input.width))
+			return unchanged(before, "unsupported");
 		return changed(out, before, svg.info, null, "SVG");
 	}
 	if (r.type === "gif" || (r.type === "keep" && h.kind === "gif")) {
@@ -310,7 +443,7 @@ async function shrink(
 			score,
 			labels[kind] +
 				(palette ? " with a palette" : "") +
-				(score === 1 && pixels === source && pixels === input && !h.deep && !h.profile
+				(score === 1 && pixels === source && pixels === input && !h.deep && !h.extra && !h.profile
 					? ", every pixel kept"
 					: ""),
 		);
@@ -422,15 +555,10 @@ async function shrink(
 	}
 	await search();
 	if (h.kind === "jpeg" && !h.extra && !become && pixels === source && (exact || r.effort === "thorough")) {
-		const base = r.keepMetadata ? bytes : withoutDetails(bytes, h);
-		const out = base && ((await loadShrink()).repack(base) as Bytes | undefined);
-		if (out && out.length < limit && saves(bytes.length, out.length, r)) {
-			const made = header(out),
-				checked = await decode(out, made, mobile);
-			if ((await similarity(source, checked)) === 1) {
-				best = changed(out, before, info(checked, made), 1, "JPEG, every pixel kept");
-				limit = out.length;
-			}
+		const packed = await repackJPEG(bytes, h, source, before, r, mobile, limit - 1);
+		if (packed) {
+			best = packed;
+			limit = packed.bytes.length;
 		}
 	}
 	if (r.effort === "thorough") {
@@ -456,32 +584,35 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 
 	if (task.op === "contentBox") return contentBox(task.pixels);
 	if (task.op === "copyAs") {
-		const pages = [];
-		let remaining = (mobile ? 16 : 48) * 1e6;
-		for (const picture of task.pictures) {
+		return copyAs(task.format, task.count, mobile, async (index) => {
+			const picture = await requestPage(index);
 			const bytes = new Uint8Array(picture.bytes),
 				h = header(bytes, picture.name);
-			const pixels = h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, mobile);
-			remaining -= pixels.width * pixels.height;
-			if (remaining < 0) throw new Error("This set of pictures is too large. Try fewer pages at a time.");
-			pages.push({ pixels, bytes, header: h });
-		}
-		return copyAs(pages, task.format);
+			if (task.format === "pdf" && h.kind === "jpeg") return { bytes, header: h, pixels: null };
+			const pixels =
+				h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, mobile, "srgb");
+			return { pixels, bytes, header: h };
+		});
 	}
 	const bytes = new Uint8Array(task.bytes),
 		h = header(bytes, task.name);
 	const svg = h.kind === "svg" ? await openSVG(bytes, mobile) : null;
-	const pixels = svg?.pixels ?? (await decode(bytes, h, mobile));
+	// These writers consume sRGB samples. Ask the browser to convert while decoding.
+	const srgb = task.op === "optimize" && (task.recipe.type === "gif" || task.recipe.type === "svg");
+	const pixels = svg?.pixels ?? (await decode(bytes, h, mobile, srgb ? "srgb" : undefined));
 	const before = svg?.info ?? info(pixels, h);
 	if (task.op === "inspect") return before;
 	if (task.op === "preview")
 		return new Blob([await encode(await scale(pixels, task.edge), "png", 100)], { type: "image/png" });
 	const r = task.recipe;
+	// Only a whole-file result can replace the source on timeout. An
+	// embedded image still needs to be put back into its enclosing SVG.
+	const onFit: OnFit = (candidate) => self.postMessage({ candidate });
 	if (svg) {
 		if (before.animated) return unchanged(before, "animation");
 		if (targetType(r) && r.type !== "svg" && !r.drawings) return unchanged(before, "drawing");
 		if (targetType(r) && r.type !== "svg")
-			return optimize(bytes, h, pixels, before, { ...r, maxEdge: null }, mobile);
+			return optimize(bytes, h, pixels, before, { ...r, maxEdge: null }, mobile, onFit);
 		const result = await shrinkSVG(
 			svg,
 			r,
@@ -508,12 +639,12 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 			"SVG",
 		);
 	}
-	return optimize(bytes, h, pixels, before, r, mobile);
+	return optimize(bytes, h, pixels, before, r, mobile, onFit);
 }
 
-self.onmessage = ({ data }: MessageEvent<{ task: Task; mobile: boolean } | { rendered: ImageData | Blob }>) => {
-	if ("rendered" in data) {
-		rendered(data.rendered);
+self.onmessage = ({ data }: MessageEvent<{ task: Task; mobile: boolean } | { response: ResponseData }>) => {
+	if ("response" in data) {
+		resumeRequest(data.response);
 		return;
 	}
 	void run(data.task, data.mobile)

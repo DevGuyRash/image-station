@@ -16,11 +16,16 @@ export interface Header {
 	animated: boolean;
 	transformed?: boolean;
 	profile?: boolean;
+	/** Needed when a JPEG stream is placed directly into a PDF. */
+	jpegChannels?: number;
+	icc?: Bytes[];
 	camera?: boolean;
 	/** More than 8 bits per channel, which decoding rounds. */
 	deep?: boolean;
 	/** Holds more than the one picture that decoding returns, such as a stereo pair, a motion clip or more pages. */
 	extra?: boolean;
+	/** Directory offset of the largest image in an icon. */
+	iconEntry?: number;
 	/** A picture of a drawing that carries the drawing itself, so that its app can open it again. */
 	editable?: boolean;
 	exif?: Bytes;
@@ -134,19 +139,38 @@ export function header(b: Bytes, name = ""): Header {
 		requireValid(i + 12 <= b.length);
 	} else if (v.getUint16(0) === 0xffd8) {
 		h.kind = "jpeg";
-		let i = 2;
+		let i = 2,
+			scan = false;
 		while (i < b.length && b[i] === 255) {
 			while (b[i] === 255) i++;
 			const marker = b[i++]!;
-			if (marker === 218) break;
 			const length = v.getUint16(i);
 			requireValid(length >= 2 && i + length <= b.length);
+			if (marker === 218) {
+				// A PDF can embed a JPEG without a decoder to catch an empty scan.
+				requireValid(length >= 8 && i + length < b.length - 2);
+				i += length;
+				scan = true;
+				break;
+			}
 			if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker)) {
+				requireValid(length >= 8 && length === 8 + 3 * b[i + 7]!);
 				h.height = v.getUint16(i + 3);
 				h.width = v.getUint16(i + 5);
+				h.deep = b[i + 2]! > 8;
+				// PDF's DCT filter takes eight-bit sequential or progressive frames.
+				if (marker <= 194 && b[i + 2] === 8) h.jpegChannels = b[i + 7];
 			}
 			if (marker === 226 && s(i + 2, 4) === "MPF\0") h.extra = true;
-			if (marker === 226 && s(i + 2, 12) === "ICC_PROFILE\0") h.profile = true;
+			if (marker === 226 && length > 16 && s(i + 2, 12) === "ICC_PROFILE\0") {
+				h.profile = true;
+				// APP2 segments are numbered from one, not necessarily in file order.
+				const part = b[i + 14]!,
+					count = b[i + 15]!;
+				h.icc ??= Array.from({ length: count }, () => new Uint8Array());
+				if (count === h.icc.length && part > 0 && part <= count)
+					h.icc[part - 1] = b.subarray(i + 16, i + length);
+			}
 			// Photoshop resources, where 8BIM 0x0404 holds the caption, city and photographer.
 			if (marker === 237 && s(i + 2, length - 2).includes("8BIM\x04\x04")) h.camera = true;
 			if (marker === 225) {
@@ -156,7 +180,7 @@ export function header(b: Bytes, name = ""): Header {
 			i += length;
 		}
 		while (i < b.length - 1 && (b[i] !== 255 || b[i + 1] !== 217)) i++;
-		requireValid(i < b.length - 1 && h.width);
+		requireValid(scan && i < b.length - 1 && h.width);
 		// Some cameras pad the end with a few bytes.
 		if (b.length - i > 1024) h.extra = true;
 	} else if (s(0, 4) === "RIFF" && s(8, 4) === "WEBP") {
@@ -206,8 +230,18 @@ export function header(b: Bytes, name = ""): Header {
 		requireValid(v.getUint32(2, true) <= b.length);
 	} else if (v.getUint32(0) === 256) {
 		h.kind = "ico";
-		h.width = b[6] || 256;
-		h.height = b[7] || 256;
+		const count = v.getUint16(4, true);
+		requireValid(count > 0 && 6 + 16 * count <= b.length);
+		h.extra = count > 1;
+		for (let i = 6; i < 6 + 16 * count; i += 16) {
+			const width = b[i] || 256,
+				height = b[i + 1] || 256;
+			if (width * height > h.width * h.height) {
+				h.width = width;
+				h.height = height;
+				h.iconEntry = i;
+			}
+		}
 	} else if (s(0, 4) === "II*\0" || s(0, 4) === "MM\0*") h.kind = "tiff";
 	else if (s(4, 4) === "ftyp") {
 		const brands = s(8, Math.min(128, v.getUint32(0) - 8));

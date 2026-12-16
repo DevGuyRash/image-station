@@ -990,16 +990,73 @@ fn diagram(pixels: &[Color], w: usize, q: usize) -> Option<String> {
     svg.push_str("</g></svg>");
     Some(svg)
 }
+fn valid(data: &[u8], w: usize) -> bool {
+    (1..=16383).contains(&w)
+        && !data.is_empty()
+        && data.len() <= 96_000_000
+        && data.len().is_multiple_of(4 * w)
+        && data.len() / 4 / w <= 16383
+}
+
+// Check the actual rasterized drawing, including all tracing fallbacks.
+// An edge can move by a few pixels and antialiasing can mix adjacent colours.
+// A missing stroke or a new hue must not disappear into a page-wide average.
+#[wasm_bindgen]
+pub fn keeps_marks(source: &[u8], rendered: &[u8], w: usize) -> bool {
+    if !valid(source, w) || source.len() != rendered.len() {
+        return false;
+    }
+    let original = source.as_chunks::<4>().0;
+    let traced = rendered.as_chunks::<4>().0;
+    let h = original.len() / w;
+    let channels = |[r, g, b, a]: Color| {
+        let [r, g, b] = [r, g, b].map(|c| (i32::from(c) * i32::from(a) + 127) / 255);
+        [r, g, b, i32::from(a), r - g, g - b, b - r]
+    };
+    // Allow antialiasing near a contour, much less on a blank fill.
+    const RADIUS: usize = 3;
+    const FLAT: i32 = 32;
+    for (i, &pixel) in original.iter().enumerate() {
+        if pixel == traced[i] {
+            continue;
+        }
+        let src = channels(pixel);
+        let dst = channels(traced[i]);
+        if (0..7).all(|k| (src[k] - dst[k]).abs() <= FLAT) {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let mut low = dst;
+        let mut high = dst;
+        for row in y.saturating_sub(RADIUS)..=(y + RADIUS).min(h - 1) {
+            for col in x.saturating_sub(RADIUS)..=(x + RADIUS).min(w - 1) {
+                let c = channels(traced[row * w + col]);
+                for k in 0..7 {
+                    low[k] = low[k].min(c[k]);
+                    high[k] = high[k].max(c[k]);
+                }
+            }
+        }
+        // A quantized gradient can become one flat shade. Apply the
+        // tighter limit when a distinct edge disappeared into that fill.
+        let lost_edge = low == high
+            && (y.saturating_sub(1)..=(y + 1).min(h - 1)).any(|row| {
+                (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|col| {
+                    let neighbor = channels(original[row * w + col]);
+                    (0..7).any(|k| (src[k] - neighbor[k]).abs() > 48)
+                })
+            });
+        let tolerance = if lost_edge { FLAT } else { 80 };
+        if (0..7).any(|k| src[k] < low[k] - tolerance || src[k] > high[k] + tolerance) {
+            return false;
+        }
+    }
+    true
+}
+
 #[wasm_bindgen]
 pub fn trace(data: &[u8], w: usize, quality: usize) -> Option<String> {
-    if quality > 2
-        || w == 0
-        || w > 16383
-        || data.is_empty()
-        || !data.len().is_multiple_of(4 * w)
-        || data.len() > 96_000_000
-        || data.len() / 4 / w > 16383
-    {
+    if quality > 2 || !valid(data, w) {
         return None;
     }
     let pixels = data.as_chunks::<4>().0;
@@ -1205,6 +1262,21 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_mark_cannot_be_lost_or_change_hue() {
+        let mut page = vec![255; 4 * 256 * 256];
+        let mut copy = page.clone();
+        page[1024..1028].copy_from_slice(&[190, 190, 190, 255]);
+        assert!(!keeps_marks(&page, &copy, 256));
+        copy[1024..1028].copy_from_slice(&[190, 190, 190, 255]);
+        assert!(keeps_marks(&page, &copy, 256));
+        page[1024..1028].copy_from_slice(&[255, 0, 0, 255]);
+        copy[1024..1028].copy_from_slice(&[0, 0, 255, 255]);
+        assert!(!keeps_marks(&page, &copy, 256));
+        assert!(!keeps_marks(&page, &copy, 0));
+        assert!(!keeps_marks(&page, &copy[4..], 256));
+    }
 
     #[test]
     fn diagonal_gradient_is_one_fill_in_every_setting() {

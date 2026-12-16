@@ -92,7 +92,13 @@ pub fn develop(data: &mut [u8], w: usize, tone: &[f32], scale: f32, areas: &[i32
             continue;
         }
         let width = right - x;
-        let step = (scale.clamp(0., 1.) * 18.).round().max(2.) as usize;
+        // The rectangle is already in preview coordinates. Use its original
+        // extent before clipping, so zooming the viewport cannot weaken a cover.
+        // A line of type needs blocks comparable with its letter height.
+        let short = a[2].min(a[3]) as f32;
+        let long = a[2].max(a[3]) as f32;
+        let span = (short * 0.8).min((long / 10.).max(short / 6.));
+        let step = span.max(scale.clamp(0., 1.) * 18.).round().max(2.) as usize;
         if a[4] == 1 {
             for j in (y..bottom).step_by(step) {
                 for i in (x..right).step_by(step) {
@@ -131,14 +137,15 @@ pub fn develop(data: &mut [u8], w: usize, tone: &[f32], scale: f32, areas: &[i32
         }
     }
 }
-fn add(sum: &mut [i32; 4], p: &[u8], sign: i32) {
-    let a = p[3] as i32 * sign;
+// An opaque white block exceeds signed 32-bit sums at 182 x 182.
+fn add(sum: &mut [i64; 4], p: &[u8], sign: i64) {
+    let a = p[3] as i64 * sign;
     for k in 0..3 {
-        sum[k] += p[k] as i32 * a
+        sum[k] += p[k] as i64 * a
     }
     sum[3] += a;
 }
-fn write(p: &mut [u8], sum: [i32; 4]) {
+fn write(p: &mut [u8], sum: [i64; 4]) {
     if sum[3] > 0 {
         for k in 0..3 {
             p[k] = ((sum[k] + sum[3] / 2) / sum[3]) as u8
@@ -499,6 +506,18 @@ mod tests {
             assert_eq!(pixels[7], 0);
         }
     }
+    #[test]
+    fn large_blocks_average_without_overflow() {
+        let mut image = vec![255; 4 * 1200 * 1200];
+        for row in image.chunks_exact_mut(4 * 1200) {
+            for p in row.chunks_exact_mut(4).step_by(2) {
+                p[0] = 0;
+            }
+        }
+        develop(&mut image, 1200, &[0.; 10], 1., &[0, 0, 1200, 1200, 1]);
+        assert!(image.chunks_exact(4).all(|p| p == [128, 255, 255, 255]));
+    }
+
     #[test]
     fn crop_and_paper() {
         let mut pixels = vec![255; 10 * 10 * 4];

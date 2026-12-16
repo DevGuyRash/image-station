@@ -1,7 +1,7 @@
 import { dimensions } from "./protocol";
 import { requireValid, ascii, join, numberBytes } from "./binary";
 import { orient, tiffDirectory } from "./tiff";
-import { orientation } from "./container";
+import { orientation, withoutDetails } from "./container";
 import { encode, scale } from "./codecs";
 
 import * as formats from "../../wasm/formats.js";
@@ -14,8 +14,8 @@ import { lazy } from "./wasm";
 export const load = lazy(formats, binary);
 
 /** A page of a copy: its pixels, and the file itself for types that can hold it as it is. */
-export interface Page {
-	pixels: ImageData;
+interface Page {
+	pixels: ImageData | null;
 	bytes: Bytes;
 	header: Header;
 }
@@ -124,14 +124,15 @@ async function compressed(data: Bytes) {
 	);
 }
 
-async function pdf(pages: Page[]) {
+type ReadPage = (index: number) => Promise<Page>;
+async function pdf(count: number, mobile: boolean, read: ReadPage) {
 	const parts = [ascii("%PDF-1.4\n%âãÏÓ\n")],
 		offsets = [0];
 	let length = parts[0]!.length;
-	function object(body: string, stream?: Bytes) {
-		offsets.push(length);
+	function object(body: string, stream?: Bytes, id = offsets.length) {
+		offsets[id] = length;
 		const chunk = join(
-			ascii(offsets.length - 1 + " 0 obj\n<<" + body),
+			ascii(id + " 0 obj\n<<" + body),
 			...(stream
 				? [ascii(" /Length " + stream.length + ">>\nstream\n"), stream, ascii("\nendstream")]
 				: [ascii(">>")]),
@@ -141,16 +142,19 @@ async function pdf(pages: Page[]) {
 		length += chunk.length;
 	}
 	object("/Type /Catalog /Pages 2 0 R");
-	object(
-		"/Type /Pages /Count " + pages.length + " /Kids [" + pages.map((_, i) => 3 + 3 * i + " 0 R").join(" ") + "]",
-	);
-	for (const { pixels, bytes, header: h } of pages) {
-		const { width, height, data } = pixels,
-			scale = Math.min(0.75, 792 / Math.max(width, height));
-		const w = Math.max(1, Math.round(width * scale)),
-			y = Math.max(1, Math.round(height * scale));
+	// A page can have its own ICC profile object. Write the list of page
+	// references once all their object numbers are known.
+	offsets.push(0);
+	const kids: string[] = [];
+	async function append({ pixels, bytes, header: h }: Page) {
+		// A JPEG page uses the original DCT stream. Its dimensions in the
+		// image object are unrotated, even when the page is portrait.
 		const jpeg = h.kind === "jpeg",
 			rotation = jpeg && h.exif ? orientation(h.exif) : 1;
+		const { width, height } = pixels ?? h;
+		const scale = Math.min(0.75, 792 / Math.max(width, height));
+		const w = Math.max(1, Math.round((rotation >= 5 ? height : width) * scale)),
+			y = Math.max(1, Math.round((rotation >= 5 ? width : height) * scale));
 		const transform = [
 			"",
 			w + " 0 0 " + y + " 0 0",
@@ -163,13 +167,15 @@ async function pdf(pages: Page[]) {
 			"0 " + y + " " + -w + " 0 " + w + " 0",
 		][rotation];
 		requireValid(transform);
+		kids.push(offsets.length + " 0 R");
 		object(
 			`/Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${y}] /Resources << /XObject << /I ${offsets.length + 2} 0 R >> >> /Contents ${offsets.length + 1} 0 R`,
 		);
 		object("", ascii("q " + transform + " cm /I Do Q"));
 		let payload = bytes,
 			color = "/DeviceRGB";
-		if (!jpeg) {
+		if (pixels) {
+			const { data } = pixels;
 			const rgb = new Uint8Array(width * height * 3);
 			for (let i = 0, j = 0; i < data.length; i += 4) {
 				const a = data[i + 3]!;
@@ -177,21 +183,30 @@ async function pdf(pages: Page[]) {
 			}
 			payload = await compressed(rgb);
 		} else {
-			for (let p = 2; p + 10 < bytes.length && bytes[p] === 255;) {
-				const marker = bytes[p + 1]!;
-				if ([192, 193, 194].includes(marker)) {
-					if (bytes[p + 9] === 1) color = "/DeviceGray";
-					if (bytes[p + 9] === 4) color = "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]";
-					break;
-				}
-				p += 2 + bytes[p + 2]! * 256 + bytes[p + 3]!;
-			}
+			requireValid(jpeg && width && height && [1, 3, 4].includes(h.jpegChannels ?? 0));
+			const clean = withoutDetails(bytes, h);
+			requireValid(clean);
+			payload = clean;
+			if (h.jpegChannels === 1) color = "/DeviceGray";
+			if (h.jpegChannels === 4) color = "/DeviceCMYK";
 		}
+		// PDF readers use the XObject colour space even when the embedded
+		// JPEG contains its own profile. Preserve the encoded samples.
+		const profile = jpeg && h.icc?.length && h.icc.every((part) => part.length) ? join(...h.icc) : null;
+		if (profile) color = `[/ICCBased ${offsets.length + 1} 0 R]`;
+		if (jpeg && h.jpegChannels === 4) color += " /Decode [1 0 1 0 1 0 1 0]";
 		object(
-			`/Type /XObject /Subtype /Image /Width ${rotation >= 5 ? height : width} /Height ${rotation >= 5 ? width : height} /ColorSpace ${color} /BitsPerComponent 8 /Filter /${jpeg ? "DCTDecode" : "FlateDecode"}`,
+			`/Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace ${color} /BitsPerComponent 8 /Filter /${jpeg ? "DCTDecode" : "FlateDecode"}`,
 			payload,
 		);
+		if (profile) object("/N " + h.jpegChannels, profile);
 	}
+	// Bound what accumulates, independently of the caller's input limit.
+	for (let index = 0; index < count; index++) {
+		await append(await read(index));
+		if (length > (mobile ? 100 : 400) * 1e6) throw new Error("This PDF is too large. Try fewer pages at a time.");
+	}
+	object(`/Type /Pages /Count ${count} /Kids [${kids.join(" ")}]`, undefined, 2);
 	const table = offsets
 		.slice(1)
 		.map((at) => String(at).padStart(10, "0") + " 00000 n \n")
@@ -204,11 +219,12 @@ async function pdf(pages: Page[]) {
 	return join(...parts);
 }
 
-export async function copyAs(pages: Page[], format: CopyFormat): Promise<Bytes> {
-	requireValid(pages.length > 0);
-	if (format === "pdf") return pdf(pages);
-	requireValid(pages.length === 1);
-	const { pixels } = pages[0]!;
+export async function copyAs(format: CopyFormat, count: number, mobile: boolean, read: ReadPage): Promise<Bytes> {
+	requireValid(count > 0);
+	if (format === "pdf") return pdf(count, mobile, read);
+	requireValid(count === 1);
+	const { pixels } = await read(0);
+	requireValid(pixels);
 	if (format === "bmp") return bmp(pixels);
 	if (format === "ico") return icon(pixels);
 	if (format === "jxl" && Math.min(pixels.width, pixels.height) < 2)
