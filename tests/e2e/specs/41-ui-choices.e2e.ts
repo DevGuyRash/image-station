@@ -179,6 +179,64 @@ describe("choosing what happens to pictures", () => {
 		await expect($(".ims-run .mod-cta")).toBeDisplayed({ withinViewport: true });
 	});
 
+	it("shows every choice in full when a theme cuts setting rows", async () => {
+		await createPicture("a.png", 300, 200);
+		await optimizeAll();
+		await choose("webp");
+		await choose("number");
+		await loudTheme(true);
+		try {
+			const rows = await browser.execute(() =>
+				Array.from(document.querySelectorAll(".ims-bench .setting-item-name"), (name) => {
+					let cut = false;
+					for (let each = name.parentElement; each; each = each.parentElement)
+						cut ||= getComputedStyle(each).clipPath !== "none";
+					return cut;
+				}),
+			);
+			expect(rows.length).toBeGreaterThan(3);
+			expect(rows).not.toContain(true);
+			const slider = await $('.ims-bench input[type="range"]').getSize("width");
+			expect(slider).toBeGreaterThanOrEqual(120);
+		} finally {
+			await loudTheme(false);
+		}
+	});
+
+	it("cuts the picture at the slider without moving it", async () => {
+		await createPicture("a.png", 900, 600);
+		await optimizeAll();
+		const stage = $(".ims-bench .ims-stage.has-after");
+		await stage.waitForExist({ timeout: 30_000 });
+		await stage.scrollIntoView({ block: "center" });
+		const measure = () =>
+			browser.execute(() => {
+				const element = document.querySelector(".ims-bench .ims-stage")!;
+				const origin = element.getBoundingClientRect();
+				const [before, after] = [...element.querySelectorAll("img")].map((image) => {
+					const { left, width } = image.getBoundingClientRect();
+					const layer = image.closest(".ims-stage-layer")!;
+					const side = layer.getBoundingClientRect();
+					return {
+						cut: getComputedStyle(layer).overflowX === "hidden",
+						picture: [left - origin.left, width].map(Math.round),
+						from: Math.round(((side.left - origin.left) / origin.width) * 100),
+						to: Math.round(((side.right - origin.left) / origin.width) * 100),
+					};
+				});
+				return { before: before!, after: after! };
+			});
+		const start = await measure();
+		expect(start.after.picture).toEqual(start.before.picture);
+		expect([start.before.cut, start.after.cut]).toEqual([true, true]);
+		expect([start.before.to, start.after.from]).toEqual([50, 50]);
+		await stage.$(".ims-stage-divider").click();
+		for (let i = 0; i < 4; i++) await browser.keys("ArrowLeft");
+		const moved = await measure();
+		expect([moved.before.to, moved.after.from]).toEqual([30, 30]);
+		expect([moved.before.picture, moved.after.picture]).toEqual([start.before.picture, start.before.picture]);
+	});
+
 	it("shows choices that were changed elsewhere, such as in the settings", async () => {
 		await createPicture("a.png", 300, 200);
 		await optimizeAll();

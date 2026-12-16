@@ -32,9 +32,13 @@ export class CompareStage {
 	constructor(parent: HTMLElement) {
 		this.element = parent.createDiv({ cls: "ims-stage is-empty" });
 		this.layers = this.element.createDiv({ cls: "ims-stage-layers" });
-		this.before = this.layers.createDiv({ cls: "ims-stage-layer" }).createEl("img", { attr: { alt: "Before" } });
+		this.before = this.layers
+			.createDiv({ cls: "ims-stage-layer" })
+			.createDiv({ cls: "ims-stage-frame" })
+			.createEl("img", { attr: { alt: "Before" } });
 		this.after = this.layers
 			.createDiv({ cls: "ims-stage-layer ims-stage-after" })
+			.createDiv({ cls: "ims-stage-frame" })
 			.createEl("img", { attr: { alt: "After" } });
 		this.divider = this.element.createDiv({
 			cls: "ims-stage-divider",

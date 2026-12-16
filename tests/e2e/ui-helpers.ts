@@ -150,7 +150,7 @@ async function standStill(element: ReturnType<typeof $>): Promise<void> {
 	);
 }
 
-/** Paints every button alike, with a selector as heavy as the ones themes use. */
+/** Paints every button alike and cuts setting rows away, with selectors as heavy as the ones themes use. */
 export const loudTheme = (on: boolean): Promise<void> =>
 	browser.execute((wanted) => {
 		document.getElementById("loud-theme")?.remove();
@@ -158,6 +158,7 @@ export const loudTheme = (on: boolean): Promise<void> =>
 		const style = document.head.createEl("style", { attr: { id: "loud-theme" } });
 		style.textContent = `body button:not(.clickable-icon, [aria-label="Sticker"]):not(.markdown-rendered button.copy, .x .y) {
 			background: rgb(1, 2, 3); color: rgb(4, 5, 6); animation: loud 1s infinite; }
+			.workspace-leaf-content .view-content .setting-item, .modal .setting-item { clip-path: inset(50%); }
 			@keyframes loud { to { opacity: 0.2; } }`;
 	}, on);
 

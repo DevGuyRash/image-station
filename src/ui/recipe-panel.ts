@@ -141,13 +141,13 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	renderChoice(type, "File type", TYPES, recipe.type, (value) => change({ type: value }));
 	explain(type, TYPES, recipe.type);
 	if (target === "jpeg")
-		new Setting(type)
+		row(type)
 			.setName("Background")
 			.setDesc("Fills transparent areas, which JPEG cannot store.")
 			.addColorPicker((picker) => picker.setValue(recipe.matte).onChange((matte) => change({ matte })));
 	if (target && target !== "svg")
 		renderToggle(
-			new Setting(type)
+			row(type)
 				.setName("Convert drawings too")
 				.setDesc(
 					"SVG drawings stay sharp at any size. As pictures they blur when you zoom in, and often get bigger. Excalidraw and draw.io can no longer open them, and Photoshop files lose their layers.",
@@ -167,7 +167,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	);
 	explain(detail, DETAILS, recipe.detail);
 	if (recipe.detail === "size") {
-		const setting = new Setting(detail).setName("No bigger than");
+		const setting = row(detail).setName("No bigger than");
 		const size = String(recipe.targetBytes);
 		const own = { value: size, name: formatBytes(recipe.targetBytes), detail: "A size of your own." };
 		const sizes = SIZES.some(({ value }) => value === size) ? SIZES : [...SIZES, own];
@@ -176,7 +176,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 		);
 	}
 	if (recipe.detail === "number") {
-		const setting = new Setting(detail).setName("Quality").setDesc("Higher looks better and makes bigger files.");
+		const setting = row(detail).setName("Quality").setDesc("Higher looks better and makes bigger files.");
 		const value = setting.controlEl.createSpan({ cls: "ims-quality", text: String(recipe.quality) });
 		setting.addSlider((slider) =>
 			slider
@@ -194,7 +194,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	}
 
 	const more = parent.createDiv({ cls: "ims-group" });
-	const edge = new Setting(more).setName("Longest side").setDesc("Scales bigger pictures down.");
+	const edge = row(more).setName("Longest side").setDesc("Scales bigger pictures down.");
 	mark(edge, "scaling", "cyan");
 	const current = recipe.maxEdge === null ? "" : String(recipe.maxEdge);
 	const edges = EDGES.some(({ value }) => value === current)
@@ -203,7 +203,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	renderPicker(edge.controlEl, "Longest side", edges, current, (value) =>
 		change({ maxEdge: value ? Number(value) : null }),
 	);
-	const time = new Setting(more)
+	const time = row(more)
 		.setName("Take more time")
 		.setDesc("Tries more ways to make each picture smaller. Several times slower.");
 	renderToggle(
@@ -214,7 +214,7 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	);
 	mark(time, "hourglass", "green");
 	const cannot = target === "avif" || target === "gif" || target === "svg";
-	const camera = new Setting(more)
+	const camera = row(more)
 		.setName("Keep camera details")
 		.setDesc(
 			cannot
@@ -231,6 +231,14 @@ export function renderRecipe(parent: HTMLElement, recipe: Recipe, change: (chang
 	);
 	camera.setDisabled(cannot);
 	mark(camera, "map-pin", "orange");
+}
+
+/** One choice in a group. The group is already a card, and themes and phones make one of every "setting-item". */
+function row(parent: HTMLElement): Setting {
+	const setting = new Setting(parent);
+	setting.settingEl.removeClass("setting-item");
+	setting.settingEl.addClass("ims-setting");
+	return setting;
 }
 
 function group(parent: HTMLElement, name: string, symbol: string, tone: Tone, detail: string): HTMLElement {

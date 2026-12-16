@@ -122,11 +122,11 @@
 @media print {
 	/* A page is the window here, so heights in vh are already shares of the page. */
 	.image-station-media.image-station-sized {
-		break-inside: avoid;
+		page-break-inside: avoid;
 	}
 
 	.image-station-caption {
-		break-before: avoid;
+		page-break-before: avoid;
 	}
 }
 
@@ -422,11 +422,12 @@
 
 .ims-optimize {
 	display: grid;
-	grid-template-columns: minmax(18rem, 2fr) minmax(22rem, 3fr);
+	grid-template: minmax(0, 1fr) auto / minmax(18rem, 2fr) minmax(22rem, 3fr);
 	height: 100%;
 }
 
 .ims-pile {
+	grid-row: span 2;
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
@@ -440,8 +441,6 @@
 	min-height: 0;
 	padding: var(--ims-gap);
 	overflow: auto;
-	/* Whatever gets the keyboard focus stops above the bar that sticks to the bottom. */
-	scroll-padding-bottom: 5rem;
 }
 
 .ims-drop {
@@ -750,12 +749,13 @@
 }
 
 .ims-stage-layers,
-.ims-stage-layer {
+.ims-stage-layer,
+.ims-stage-frame {
 	position: absolute;
 	inset: 0;
 }
 
-.ims-stage-layer {
+.ims-stage-frame {
 	display: grid;
 	place-items: center;
 }
@@ -781,13 +781,25 @@
 	display: none;
 }
 
-/* Each side hides the other completely, so transparent pictures compare correctly too. */
+/*
+ * Each side hides the other completely, so transparent pictures compare correctly too. A side moves away and cuts off
+ * what is outside it, and the frame in it moves back by as much, so the picture itself stays where it is.
+ */
 .ims-stage.has-after .ims-stage-layer {
-	clip-path: inset(0 calc(100% - var(--ims-split)) 0 0);
+	overflow: hidden;
+	transform: translateX(calc(var(--ims-split) - 100%));
+}
+
+.ims-stage.has-after .ims-stage-frame {
+	transform: translateX(calc(100% - var(--ims-split)));
 }
 
 .ims-stage.has-after .ims-stage-after {
-	clip-path: inset(0 0 0 var(--ims-split));
+	transform: translateX(var(--ims-split));
+}
+
+.ims-stage.has-after .ims-stage-after .ims-stage-frame {
+	transform: translateX(calc(0% - var(--ims-split)));
 }
 
 .ims-stage-divider {
@@ -978,32 +990,32 @@
 	line-height: var(--line-height-tight);
 }
 
-/* The group is already a card, so the rows in it drop the card a theme or a phone gives every setting. */
-.ims-group .setting-item:not(#image-station) {
-	flex-flow: row wrap;
+.ims-setting {
+	display: flex;
+	flex-wrap: wrap;
 	gap: var(--size-4-2) var(--size-4-3);
 	align-items: center;
 	align-self: stretch;
-	margin: 0;
-	padding: var(--size-4-2) 0 0;
-	border: none;
-	border-radius: 0;
-	background: none;
-	clip-path: none;
+	padding-top: var(--size-4-2);
 }
 
-.ims-group .setting-item-info:not(#image-station) {
+.ims-setting .setting-item-info:not(#image-station) {
 	flex: 1 1 12rem;
 	margin: 0;
 }
 
-.ims-group .setting-item-control:not(#image-station) {
+.ims-setting .setting-item-control:not(#image-station) {
 	flex: 0 1 auto;
 	width: auto;
 	margin: 0;
 }
 
-.ims-group .setting-item:first-child:not(#image-station) {
+/* Themes and narrow panes would leave too little of it to hit a number. */
+.ims-setting input[type="range"] {
+	min-width: 8rem;
+}
+
+.ims-setting:first-child {
 	padding-top: 0;
 }
 
@@ -1015,12 +1027,9 @@
 }
 
 .ims-run {
-	position: sticky;
-	bottom: calc(var(--ims-gap) * -1);
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--size-4-2);
-	margin: auto calc(var(--ims-gap) * -1) calc(var(--ims-gap) * -1);
 	padding: var(--size-4-3) var(--ims-gap);
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
@@ -2299,23 +2308,23 @@
 		border-right: none;
 	}
 
-	/* One long column, where the button to start has to stay in sight from the first picture on. */
+	/*
+	 * One long column, where the button to start has to stay in sight from the first picture on. Whatever gets the
+	 * keyboard focus stops above it.
+	 */
 	.ims-panel {
 		scroll-padding-bottom: 5rem;
 	}
 
 	.ims-bench {
-		display: contents;
-	}
-
-	.ims-bench > :not(.ims-run) {
-		margin-inline: var(--ims-gap);
+		padding-block: 0;
+		overflow: visible;
 	}
 
 	.ims-run {
+		position: sticky;
 		bottom: 0;
 		z-index: 1;
-		margin: 0;
 	}
 
 	.ims-list {
