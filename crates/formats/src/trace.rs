@@ -474,13 +474,14 @@ fn regions(pixels: &[Color], w: usize, q: usize) -> Option<Vec<Paint>> {
         let color = solid?;
         // Fractional coverage at a stroke boundary is not a second paint.
         // A uniform translucent patch inside a mark, however, must survive.
+        // Symmetric curves repeat a value in 2 by 2 pixels, never in 3 by 3.
         let patch = pixels.iter().enumerate().any(|(i, p)| {
             let a = p[3];
             a >= 24
                 && a < alpha.saturating_sub(16)
-                && i > w
-                && !i.is_multiple_of(w)
-                && [i - 1, i - w, i - w - 1].iter().all(|&j| pixels[j][3] == a)
+                && i / w > 1
+                && i % w > 1
+                && (0..9).all(|k| pixels[i - k / 3 * w - k % 3][3] == a)
         });
         if !patch {
             return Some(vec![Paint {
@@ -1229,6 +1230,21 @@ mod tests {
             assert!(svg.contains("#0a141e"));
             assert!(svg.contains("fill-opacity=\"0.502\""));
             assert!(svg.contains("H124") && svg.contains("V6"));
+        }
+    }
+
+    // A symmetric curve repeats the same partial coverage in neighbouring pixels.
+    #[test]
+    fn thin_rings_are_circles_wherever_their_edges_fall() {
+        for (radius, width) in [(74., 1.), (60.5, 1.), (40., 1.5), (33.3, 2.), (80., 3.)] {
+            let mut ring = vec![0u8; 192 * 192 * 4];
+            for (i, p) in ring.chunks_exact_mut(4).enumerate() {
+                let r = ((i % 192) as f64 - 95.5).hypot((i / 192) as f64 - 95.5);
+                let cover: f64 = 0.5 + width / 2. - (r - radius as f64).abs();
+                p[3] = (cover.clamp(0., 1.) * 255.) as u8;
+            }
+            let svg = trace(&ring, 192, 1).unwrap();
+            assert_eq!(svg.matches("<circle").count(), 1, "{radius} {width}");
         }
     }
 
