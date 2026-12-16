@@ -39,7 +39,7 @@ function sized(
 	canvas.height = Math.max(1, Math.round(size.height * scale));
 	const context = contextOf(canvas, reading);
 	if (!canvasHolds(context))
-		throw new Error("This is too large for this device. Choose a smaller saved size under Crop.");
+		throw new Error("This is too large for this device. Choose a smaller one under Picture size.");
 	return context;
 }
 

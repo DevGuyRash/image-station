@@ -11,7 +11,7 @@ interface Job {
 	wide?: boolean;
 	/** What the photo is kept as. A JPEG unless said otherwise. */
 	from?: "png";
-	/** Squares of few colors that repeat, instead of a photo. */
+	/** A detailed square of few colors that repeats, instead of a photo. */
 	pattern?: boolean;
 	recipe?: Partial<Recipe>;
 	/** Runs out of time as soon as there is a first good file. */
@@ -106,6 +106,9 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 						const code = `self.__name=(f)=>f;(${setup!.toString()})();importScripts(${JSON.stringify(String(url))});`;
 						super(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
 					}
+					override postMessage(message: object, transfer?: unknown) {
+						super.postMessage({ ...message, mobile: true }, transfer as Transferable[]);
+					}
 				};
 			const look = async (blob: Blob) => {
 				const bitmap = await createImageBitmap(blob);
@@ -123,30 +126,25 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 					const colorSpace = wide ? "display-p3" : "srgb";
 					const canvas = new OffscreenCanvas(width, height);
 					const context = canvas.getContext("2d", { colorSpace })!;
-					const sky = context.createLinearGradient(0, 0, width, height);
-					sky.addColorStop(0, wide ? "color(display-p3 0 0.9 0.2)" : "#3070c0");
-					sky.addColorStop(1, "#d08040");
-					context.fillStyle = sky;
-					context.fillRect(0, 0, width, height);
-					// Grain, so that only a lossy file can be much smaller.
-					const grain = new ImageData(256, 256, { colorSpace });
 					let seed = 5;
-					for (let i = 0; i < grain.data.length; i++) {
-						seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-						grain.data[i] = i % 4 === 3 ? 28 : seed >>> 24;
-					}
-					const tile = new OffscreenCanvas(256, 256);
-					tile.getContext("2d", { colorSpace })!.putImageData(grain, 0, 0);
-					context.fillStyle = context.createPattern(tile, "repeat")!;
-					context.fillRect(0, 0, width, height);
-					if (pattern) {
-						const square = tile.getContext("2d")!;
-						for (let i = 0; i < 1024; i++) {
-							square.fillStyle = `rgb(${((i * i * 7 + (i >> 5) * 13) % 16) * 16} 90 160)`;
-							square.fillRect((i % 32) * 8, (i >> 5) * 8, 8, 8);
-						}
+					const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
+					const repeat = (side: number, color: (i: number) => number[]) => {
+						const square = new ImageData(side, side, { colorSpace });
+						for (let i = 0; i < square.data.length; i += 4) square.data.set(color(i), i);
+						const tile = new OffscreenCanvas(side, side);
+						tile.getContext("2d", { colorSpace })!.putImageData(square, 0, 0);
 						context.fillStyle = context.createPattern(tile, "repeat")!;
 						context.fillRect(0, 0, width, height);
+					};
+					if (pattern) repeat(128, () => [random() & 240, 90, 160, 255]);
+					else {
+						const sky = context.createLinearGradient(0, 0, width, height);
+						sky.addColorStop(0, wide ? "color(display-p3 0 0.9 0.2)" : "#3070c0");
+						sky.addColorStop(1, "#d08040");
+						context.fillStyle = sky;
+						context.fillRect(0, 0, width, height);
+						// Grain, so that only a lossy file can be much smaller.
+						repeat(256, () => [random(), random(), random(), 20]);
 					}
 					let photo = await canvas.convertToBlob({ type: `image/${from ?? "jpeg"}`, quality: 0.95 });
 					if (!wide && !from) {
@@ -221,7 +219,12 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 const PHOTO = { width: 5712, height: 4284 };
 
 describe("Large photos", () => {
-	before(() => obsidianPage.resetVault());
+	before(async () => {
+		await obsidianPage.resetVault();
+		// A busy computer needs more than the usual half a minute for a photo this large.
+		await browser.setTimeout({ script: 120_000 });
+	});
+	after(() => browser.setTimeout({ script: 30_000 }));
 
 	it("makes a 24 megapixel photo smaller at its full size", async () => {
 		const photo = await optimize(null, PHOTO);
@@ -261,9 +264,7 @@ describe("Large photos", () => {
 	it("fits a large photo under a size on an iPhone", async () => {
 		const recipe = { detail: "size", targetBytes: 3_000_000 } as const;
 		const outcome = await optimize("iphone", { ...PHOTO, wide: true, recipe });
-		// On a computer AVIF takes part as well.
-		expect(["webp", "avif"]).toContain(outcome.kind);
-		expect(outcome.size).toEqual([5712, 4284]);
+		expect(outcome).toMatchObject({ kind: "webp", size: [5712, 4284] });
 		expect(outcome.off).toBeLessThan(4);
 	});
 
@@ -309,5 +310,14 @@ describe("Large photos", () => {
 		if (!(await browser.executeObsidian(({ obsidian }) => obsidian.Platform.isMobile))) return;
 		const { failure } = await optimize(null, { ...PHOTO, recipe: { type: "avif" } });
 		expect(failure).toContain("too large to become an AVIF on a phone");
+		// The editor hands over its pixels.
+		const edited = await browser.executeObsidian(({ app }, { width, height }) => {
+			const { plugins } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins;
+			return plugins["image-station"]!.engine.encode(new ImageData(width, height), "avif", 80).then(
+				() => "saved",
+				String,
+			);
+		}, PHOTO);
+		expect(edited).toContain("too large to become an AVIF on a phone");
 	});
 });

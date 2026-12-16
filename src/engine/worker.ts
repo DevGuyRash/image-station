@@ -242,18 +242,17 @@ async function fit(
 		const large = !before.animated && pixels.width * pixels.height >= 1000000;
 		const sample = large ? patches(pixels, 96) : null;
 		// Avoid compressing a whole photograph losslessly at implausibly
-		// low rates. Artwork is always worth it, because a pattern can repeat
-		// in ways that no sample shows. On a phone, soft areas of a photo
-		// look flat too and cost too much memory, so there the sample decides.
-		const flat = sample && classify(sample).flat;
+		// low rates. Artwork is worth it, because a pattern can repeat in ways
+		// that no sample shows. A soft photo looks like artwork unless every
+		// colour is counted, and a large one would cost a phone a minute.
 		const tryExact =
 			!sample ||
-			(flat && !mobile) ||
-			fewColours(sample, 3) ||
+			fewColours(sample) ||
+			(!(mobile && pixels.width * pixels.height > 8e6) && (classify(sample).flat || fewColours(sample, 3))) ||
 			budget >= pixels.width * pixels.height ||
 			((!target || target === "webp") &&
 				(await encode(sample, "webp", 100, true)).length * pixels.width * pixels.height <=
-					(flat ? 16 : 2) * budget * sample.width * sample.height);
+					2 * budget * sample.width * sample.height);
 		if (!before.animated && tryExact) {
 			if (!target || target === "webp") {
 				await weigh(await encode(pixels, "webp", 100, true), "webp", pixels);
