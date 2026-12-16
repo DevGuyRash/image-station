@@ -165,6 +165,7 @@ export async function encode(
 	quality: number,
 	lossless = false,
 	hard = false,
+	fullChroma = false,
 ): Promise<Bytes> {
 	const { data, width, height } = pixels;
 	const q = Math.max(1, Math.min(100, quality));
@@ -187,7 +188,7 @@ export async function encode(
 			quality: q,
 			qualityAlpha: 100,
 			speed: hard ? 6 : 9,
-			subsample: 3,
+			subsample: fullChroma ? 1 : 3,
 		});
 		requireValid(result);
 		const bytes = result.slice();

@@ -4,14 +4,15 @@ use wasm_bindgen::prelude::*;
 // Widen the low-pass kernel with the reduction ratio. Clip and renormalize at edges.
 fn weights(n: usize, m: usize) -> Vec<(usize, Vec<f32>)> {
     let scale = n as f32 / m as f32;
+    let radius = scale.max(1.);
     (0..m)
         .map(|i| {
             let center = (i as f32 + 0.5) * scale - 0.5;
-            let start = (center - 3. * scale).ceil() as usize;
-            let end = n.min((center + 3. * scale).ceil() as usize);
+            let start = (center - 3. * radius).ceil() as usize;
+            let end = n.min((center + 3. * radius).ceil() as usize);
             let mut taps: Vec<_> = (start..end)
                 .map(|j| {
-                    let t = PI * (j as f32 - center) / scale;
+                    let t = PI * (j as f32 - center) / radius;
                     if t.abs() < 1e-5 {
                         1.
                     } else {
@@ -44,11 +45,38 @@ fn gamma(x: f32) -> u8 {
     (y * 255.).round() as u8
 }
 
-// Push each horizontally filtered row to the few output rows it contributes to.
-// Seven rows suffice even for a reduction by thousands.
+type Pixel = [f32; 4];
+
+fn add(dst: &mut [Pixel], src: &[Pixel], weight: f32) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        for c in 0..4 {
+            d[c] += s[c] * weight;
+        }
+    }
+}
+
+fn emit(out: &mut Vec<u8>, row: &mut [Pixel]) {
+    for v in row {
+        let a = v[3].round() as u8;
+        if a == 0 {
+            out.extend([0; 4]);
+        } else {
+            out.extend([
+                gamma(v[0] / v[3]),
+                gamma(v[1] / v[3]),
+                gamma(v[2] / v[3]),
+                a,
+            ]);
+        }
+        *v = [0.; 4];
+    }
+}
+
+// Store rows on the shorter side of the vertical pass. At most seven
+// overlap, independent of magnification and reduction.
 #[wasm_bindgen]
 pub fn resize(src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Option<Vec<u8>> {
-    if !super::valid(w, h) || !super::valid(dw, dh) || dw > w || dh > h || src.len() != 4 * w * h {
+    if !super::valid(w, h) || !super::valid(dw, dh) || src.len() != 4 * w * h {
         return None;
     }
     let lut: [f32; 256] = std::array::from_fn(|i| linear(i as f32 / 255.));
@@ -77,32 +105,30 @@ pub fn resize(src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Option<Ve
                 }
             }
         }
-        for (j, (start, taps)) in ys.iter().enumerate().skip(first) {
-            if *start > y {
-                break;
-            }
-            let buf = &mut rows[j % 7];
-            for (dst, v) in buf.iter_mut().zip(&reduced) {
-                for c in 0..4 {
-                    dst[c] += v[c] * taps[y - start];
+        if dh > h {
+            std::mem::swap(&mut rows[y % 7], &mut reduced);
+            while let Some((start, taps)) = ys.get(first) {
+                if start + taps.len() > y + 1 {
+                    break;
                 }
-            }
-            if y + 1 == start + taps.len() {
-                for v in buf {
-                    let a = v[3].round() as u8;
-                    if a == 0 {
-                        out.extend([0; 4])
-                    } else {
-                        out.extend([
-                            gamma(v[0] / v[3]),
-                            gamma(v[1] / v[3]),
-                            gamma(v[2] / v[3]),
-                            a,
-                        ]);
-                    }
-                    *v = [0.; 4];
+                reduced.fill([0.; 4]);
+                for (i, t) in taps.iter().enumerate() {
+                    add(&mut reduced, &rows[(start + i) % 7], *t);
                 }
-                first = j + 1;
+                emit(&mut out, &mut reduced);
+                first += 1;
+            }
+        } else {
+            for (j, (start, taps)) in ys.iter().enumerate().skip(first) {
+                if *start > y {
+                    break;
+                }
+                let buf = &mut rows[j % 7];
+                add(buf, &reduced, taps[y - start]);
+                if y + 1 == start + taps.len() {
+                    emit(&mut out, buf);
+                    first = j + 1;
+                }
             }
         }
     }
@@ -128,4 +154,22 @@ fn linear_light_and_transparency() {
             );
         }
     }
+}
+
+#[test]
+fn enlarge_across_more_than_seven_output_rows() {
+    // Odd magnification places the source sample centres exactly on output centres.
+    let src = [255, 0, 0, 255, 0, 0, 255, 255];
+    let enlarged = resize(&src, 1, 2, 17, 34).unwrap();
+    assert_eq!(enlarged.len(), 17 * 34 * 4);
+    for (y, color) in [(8, &src[..4]), (25, &src[4..])] {
+        for x in 0..17 {
+            let i = 4 * (17 * y + x);
+            assert_eq!(&enlarged[i..i + 4], color);
+        }
+    }
+    assert_eq!(
+        resize(&[31, 51, 81, 128], 1, 1, 256, 256).unwrap(),
+        [31, 51, 81, 128].repeat(256 * 256)
+    );
 }
