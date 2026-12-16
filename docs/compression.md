@@ -73,3 +73,15 @@ The PNG writer now computes the checksum a byte at a time with a lookup table, w
 The times in the table come from separate runs and vary with machine load. Two additional Obsidian sessions compared the first pass and the new engine side by side on the 22 still pictures. Each session alternated which engine ran first for each picture and recipe. The second session reversed that order. All 440 pairs matched the output sizes from their respective separate runs.
 
 At Normal effort, the three Best detail levels together took 33.92 → 25.96 seconds and 29.08 → 22.06 seconds, averaging 23.8% less time. Across all ten recipes the runs took 94.35 → 96.68 seconds and 81.45 → 80.94 seconds, averaging 1.0% more time. The overall difference changed sign between runs. Choosing AVIF explicitly was consistently slower, averaging 13.90 → 22.27 seconds for 22 pictures, because the search tries more encodes.
+
+### Pictures it had not seen
+
+The numbers above steered the work, so a second set of 16 pictures that nobody had looked at was measured once at the end: photographs, game art, icons, textures and screenshots. Two outside judges scored them. For SSIMULACRA2 higher is closer, for Butteraugli lower is closer. Each entry reads **0.2.0 → 0.3.0**.
+
+| Choice         |     Total % |   Typical % | SSIMULACRA2, mean | SSIMULACRA2, lowest | Butteraugli, mean |   Seconds |
+| -------------- | ----------: | ----------: | ----------------: | ------------------: | ----------------: | --------: |
+| Best, Highest  | 40.7 → 39.3 | 42.7 → 39.0 |       90.5 → 88.2 |         80.3 → 81.0 |         1.3 → 1.4 | 8.9 → 3.1 |
+| Best, Balanced | 25.1 → 22.3 | 23.1 → 20.8 |       79.5 → 76.7 |         72.0 → 70.4 |         1.9 → 2.0 | 8.6 → 2.4 |
+| Best, Smallest | 11.6 → 13.5 | 12.3 → 12.9 |       60.5 → 66.0 |         10.3 → 55.7 |         2.6 → 2.4 | 9.2 → 2.3 |
+
+Smallest became a little larger here, because 0.2.0 had ruined one of these pictures to get its number. The seconds come from one run each on a busy computer, so read them as a direction.
