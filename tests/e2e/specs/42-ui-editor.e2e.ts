@@ -1,6 +1,16 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
-import { chooseMenuItem, createNote, loudTheme, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
+import {
+	chooseMenuItem,
+	createNote,
+	digest,
+	loudTheme,
+	openEditor,
+	paths,
+	press,
+	readNote,
+	withPlugin,
+} from "../ui-helpers";
 
 type Rect = [color: string, x: number, y: number, width: number, height: number];
 type Spot = [x: number, y: number];
@@ -519,5 +529,78 @@ describe("editing a picture", () => {
 		await $(".ims-editor").waitForDisplayed();
 		// On a phone the viewer slides away while the editor is already there.
 		await browser.waitUntil(async () => (await $$(".ims-wide-modal").length) === 1);
+	});
+
+	it("edits a 24 megapixel photo at its full size", async () => {
+		await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
+		await openEditor("photo.png");
+		await tool("light");
+		await slide("Brightness", 50);
+		await tool("cover");
+		await swatch("Black");
+		await stroke([0.25, 0.25], [0.75, 0.75]);
+		await save();
+		const { size, pixels } = await look("photo.png", [
+			[2856, 2142],
+			[300, 300],
+			[5400, 4000],
+		]);
+		expect(size).toEqual([5712, 4284]);
+		expect(pixels[0]).toEqual(BLACK);
+		expect(pixels[1]![0]).toBeGreaterThan(140);
+		expect(pixels[2]).toEqual(pixels[1]);
+	});
+
+	describe("on a device that leaves a large canvas empty, as an iPhone does", () => {
+		const limited = (on: boolean) =>
+			browser.execute((on) => {
+				const context = CanvasRenderingContext2D.prototype as unknown as Record<
+					string,
+					((...args: unknown[]) => void) & { real?: (...args: unknown[]) => void }
+				>;
+				for (const name of ["fillRect", "fill", "drawImage", "putImageData"]) {
+					const real = context[name]!.real ?? context[name]!;
+					if (!on) {
+						context[name] = real;
+						continue;
+					}
+					context[name] = Object.assign(
+						function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+							if (this.canvas.width * this.canvas.height <= 4096 * 4096) real.apply(this, args);
+						},
+						{ real },
+					);
+				}
+			}, on);
+		beforeEach(() => limited(true));
+		afterEach(() => limited(false));
+		const notices = () =>
+			browser.execute(() => [...document.querySelectorAll(".notice")].map((notice) => notice.textContent).join());
+
+		it("does not open a picture that is too large", async () => {
+			await paint("photo.png", 5712, 4284, [["#808080", 0, 0, 5712, 4284]]);
+			const before = await digest("photo.png");
+			await withPlugin((plugin) => plugin.edit(plugin.app.vault.getFileByPath("photo.png")!));
+			expect(await notices()).toContain("too large to edit on this device");
+			expect(await $(".ims-editor").isExisting()).toBe(false);
+			expect(await digest("photo.png")).toBe(before);
+		});
+
+		it("does not save a picture that grew too large while it was edited", async () => {
+			await paint("photo.png", 4032, 3024, [["#808080", 0, 0, 4032, 3024]]);
+			const before = await digest("photo.png");
+			await openEditor("photo.png");
+			await tool("border");
+			await slide("Border", 10);
+			await press("Save", ".ims-editor");
+			await browser.waitUntil(async () => (await notices()).includes("too large for this device"));
+			expect(await digest("photo.png")).toBe(before);
+			// The editor is still there, and a border that fits is saved.
+			await slide("Border", 4);
+			await save();
+			const { size, pixels } = await look("photo.png", [[2000, 1500]]);
+			expect(size[0]).toBeGreaterThan(4032);
+			expect(pixels[0]).toEqual([128, 128, 128, 255]);
+		});
 	});
 });

@@ -485,6 +485,8 @@ describe("the station", () => {
 		await press("Rename", ".ims-select-bar");
 		await expect($$(".ims-rename-row")).toBeElementsArrayOfSize(3);
 		await press("Rename", ".modal");
+		// The notes are written before the last picture has its new name.
+		await browser.waitUntil(async () => (await paths()).filter((path) => / \d\.png$/.test(path)).length === 3);
 		await browser.waitUntil(async () => (await readNote("Tulips.md")) === "![[Tulips 1.png]]\n");
 		expect(await paths()).toEqual([
 			"Roses 1.png",

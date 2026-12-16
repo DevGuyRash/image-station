@@ -102,12 +102,12 @@ function patch(image: ImageData, last?: ImageData) {
 	}
 	return { image: region, x, y, blend };
 }
-async function webFrame(image: ImageData, q: number, min: number, mobile: boolean) {
+async function webFrame(image: ImageData, q: number, min: number) {
 	const exact = await encode(image, "webp", 100, true);
 	if (min === 1 || exact.length < 300 || image.width * image.height < 1024) return exact;
 	const lossy = await encode(image, "webp", q);
 	if (lossy.length >= exact.length) return exact;
-	const decoded = await decode(lossy, header(lossy), mobile);
+	const decoded = await decode(lossy, header(lossy));
 	return (await similarity(image, decoded)) >= min ? lossy : exact;
 }
 
@@ -190,9 +190,7 @@ export async function animation(bytes: Bytes, h: Header, r: Recipe, q: number, m
 					parts.push(frameIndex ? png("fdAT", join(long(seq++), rows as Bytes)) : png("IDAT", rows as Bytes));
 				} else {
 					const encoded =
-						r.detail === "number"
-							? await encode(region, "webp", q)
-							: await webFrame(region, q, min, mobile);
+						r.detail === "number" ? await encode(region, "webp", q) : await webFrame(region, q, min);
 					const chunk = encoded.subarray(string(encoded, 12, 4) === "VP8X" ? 30 : 12);
 					parts.push(
 						riff(

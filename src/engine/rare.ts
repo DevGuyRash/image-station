@@ -1,6 +1,6 @@
 import type { RareKind } from "../contracts";
 import type { Header } from "./container";
-import type { Bytes } from "./protocol";
+import { dimensions, type Bytes } from "./protocol";
 import { requireValid, string } from "./binary";
 import { tiffDirectory } from "./tiff";
 
@@ -108,7 +108,8 @@ function exr(b: Bytes, v: DataView) {
 			requireValid(size === 16);
 			const width = v.getInt32(at + 8, true) - v.getInt32(at, true) + 1,
 				height = v.getInt32(at + 12, true) - v.getInt32(at + 4, true) + 1;
-			requireValid(width > 0 && height > 0 && width * height <= 24e6);
+			requireValid(width > 0 && height > 0);
+			dimensions(width, height);
 			if (key === "displayWindow") Object.assign(h, { width, height });
 		}
 		if (key === "channels") {

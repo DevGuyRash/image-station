@@ -1,6 +1,6 @@
 import { cameraDetails } from "./tiff";
 import { openSVG, shrinkSVG, svgHasDetails } from "./svg";
-import { decode, encode, requestPage, resumeRequest, scale, matte } from "./codecs";
+import { browserTakes, decode, encode, requestPage, resumeRequest, scale, matte } from "./codecs";
 import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } from "./container";
 import { similarity, transparent, classify, fewColours, patches, assess } from "./quality";
 import { animation, stillGif } from "./animation";
@@ -110,14 +110,13 @@ async function repackJPEG(
 	source: ImageData,
 	before: PictureInfo,
 	r: Recipe,
-	mobile: boolean,
 	maxBytes: number,
 ) {
 	const base = r.keepMetadata ? bytes : withoutDetails(bytes, h);
 	const out = base && ((await loadShrink()).repack(base) as Bytes | undefined);
 	if (!out || out.length > maxBytes || !saves(bytes.length, out.length, r)) return;
 	const made = header(out),
-		checked = await decode(out, made, mobile);
+		checked = await decode(out, made);
 	if ((await similarity(source, checked)) === 1)
 		return changed(out, before, info(checked, made), 1, "JPEG, every pixel kept");
 }
@@ -192,7 +191,7 @@ async function fit(
 				return changed(bare, before, { ...before, hasMetadata: false }, 1, "Camera details removed");
 		}
 		if (h.kind === "jpeg" && !h.extra) {
-			const packed = await repackJPEG(bytes, h, source, before, r, mobile, budget);
+			const packed = await repackJPEG(bytes, h, source, before, r, budget);
 			if (packed) return packed;
 		}
 	}
@@ -211,7 +210,7 @@ async function fit(
 			smallest = Math.min(smallest, out.length);
 			if (out.length > budget) return out.length;
 			const made = header(out);
-			const decoded = before.animated ? null : await decode(out, made, mobile, input.colorSpace);
+			const decoded = before.animated ? null : await decode(out, made, input.colorSpace);
 			const match = decoded ? await similarity(input, decoded) : quality;
 			if (match > score) {
 				const after = decoded
@@ -243,10 +242,13 @@ async function fit(
 		const large = !before.animated && pixels.width * pixels.height >= 1000000;
 		const sample = large ? patches(pixels, 96) : null;
 		// Avoid compressing a whole photograph losslessly at implausibly
-		// low rates. Test both exact and near-palette artwork first.
-		const photo = sample && !classify(sample).flat && !fewColours(sample, 3);
+		// low rates. Artwork is worth it, because a pattern can repeat in ways
+		// that no sample shows. A soft photo looks like artwork unless every
+		// colour is counted, and a large one would cost a phone a minute.
 		const tryExact =
-			!photo ||
+			!sample ||
+			fewColours(sample) ||
+			(!(mobile && pixels.width * pixels.height > 8e6) && (classify(sample).flat || fewColours(sample, 3))) ||
 			budget >= pixels.width * pixels.height ||
 			((!target || target === "webp") &&
 				(await encode(sample, "webp", 100, true)).length * pixels.width * pixels.height <=
@@ -269,6 +271,10 @@ async function fit(
 		}
 		for (const kind of kinds) {
 			const input = kind === "jpeg" && alpha ? matte(pixels, r.matte) : pixels;
+			if (kind === "avif" && !fitsAvif(pixels, mobile)) {
+				if (target) throw new Error(AVIF_TOO_LARGE);
+				continue;
+			}
 			let low = 1,
 				high = !before.animated && kind === "webp" ? 99 : 100;
 			if (sample) {
@@ -302,6 +308,11 @@ async function fit(
 		edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(budget / smallest))));
 	}
 	return unchanged(before, "already-small");
+}
+const AVIF_TOO_LARGE = "This picture is too large to become an AVIF on a phone. Try WebP or a smaller size.";
+/** The AVIF encoder needs about twice the memory of any other: 1.5 GB for 24 megapixels, which is all a phone allows. */
+function fitsAvif({ width, height }: ImageData, mobile: boolean) {
+	return !mobile || width * height <= 16e6;
 }
 async function shrink(
 	bytes: Bytes,
@@ -373,7 +384,7 @@ async function shrink(
 		const out = await stillGif(await scale(source, r.maxEdge));
 		if (!become && !saves(bytes.length, out.length, r)) return unchanged(before, "already-small");
 		const made = header(out);
-		return changed(out, before, info(await decode(out, made, mobile), made), null, "GIF");
+		return changed(out, before, info(await decode(out, made), made), null, "GIF");
 	}
 	const target = r.type === "keep" || r.type === "smart" ? null : r.type;
 	const kinds: PictureKind[] = exact ? ["webp", "png", "jpeg"] : OUTPUT_FORMATS;
@@ -384,7 +395,7 @@ async function shrink(
 		if (
 			out &&
 			saves(bytes.length, out.length, r) &&
-			(await similarity(source, await decode(out, header(out), mobile))) === 1
+			(await similarity(source, await decode(out, header(out)))) === 1
 		)
 			return changed(
 				out,
@@ -407,7 +418,9 @@ async function shrink(
 	let hard = false;
 	const level = r.detail === "number" ? null : profiles[r.detail];
 	const { flat, graphics, dark } = classify(pixels);
-	const allowAvif = !(r.keepMetadata && before.hasMetadata);
+	const roomForAvif = fitsAvif(pixels, mobile);
+	if (target === "avif" && !roomForAvif) throw new Error(AVIF_TOO_LARGE);
+	const allowAvif = roomForAvif && !(r.keepMetadata && before.hasMetadata);
 	const fullChroma = graphics && r.detail === "highest" && h.kind !== "jpeg";
 	const preferAvif = smart && !mobile && allowAvif && graphics && !exact && h.kind !== "jpeg" && (dark || fullChroma);
 	const jpegInput = alpha && target === "jpeg" ? matte(pixels, r.matte) : pixels;
@@ -430,7 +443,7 @@ async function shrink(
 		if (r.keepMetadata) out = metadata(out, kind, h, input.width, input.height, kind !== "jpeg" && alpha);
 		if (out.length >= limit || (!become && !saves(bytes.length, out.length, r))) return "large";
 		const made = header(out);
-		const decoded = await decode(out, made, mobile, input.colorSpace);
+		const decoded = await decode(out, made, input.colorSpace);
 		const { score, distance } = await assess(input, decoded);
 		if (score < min || (palette && score < 0.977)) return "miss";
 		// Allow for variation between the sampled patches and the full scene.
@@ -447,6 +460,8 @@ async function shrink(
 					? ", every pixel kept"
 					: ""),
 		);
+		// Should time run out, the best so far is what counts.
+		onFit?.(best);
 		return "won";
 	}
 	if (!level) {
@@ -492,7 +507,7 @@ async function shrink(
 		while (high - low > step || (checkFloor && low === minimum && high > low)) {
 			const q = (low + high) >> 1;
 			const probe = await encode(sample, kind, q, false, false, fullChroma);
-			const decoded = await decode(probe, header(probe), mobile, sample.colorSpace);
+			const decoded = await decode(probe, header(probe), sample.colorSpace);
 			if ((await assess(sample, decoded)).distance <= probeBudget) high = q;
 			else low = q + 1;
 		}
@@ -539,7 +554,8 @@ async function shrink(
 		// JPEG has no transparency and little room for camera details, so it only takes part where it loses neither.
 		const suitsJpeg =
 			!alpha && !(r.keepMetadata && ((h.exif?.length ?? 0) > 65527 || (h.xmp?.length ?? 0) > 65504));
-		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || suitsJpeg)) await searchQuality("jpeg");
+		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || (suitsJpeg && (!smart || browserTakes(pixels)))))
+			await searchQuality("jpeg");
 		if (
 			can("avif") &&
 			(target === "avif" || allowAvif) &&
@@ -555,9 +571,10 @@ async function shrink(
 	}
 	await search();
 	if (h.kind === "jpeg" && !h.extra && !become && pixels === source && (exact || r.effort === "thorough")) {
-		const packed = await repackJPEG(bytes, h, source, before, r, mobile, limit - 1);
+		const packed = await repackJPEG(bytes, h, source, before, r, limit - 1);
 		if (packed) {
 			best = packed;
+			onFit?.(best);
 			limit = packed.bytes.length;
 		}
 	}
@@ -570,7 +587,8 @@ async function shrink(
 
 async function run(task: Task, mobile: boolean): Promise<Result> {
 	if (task.op === "encode") {
-		dimensions(task.pixels.width, task.pixels.height, mobile);
+		dimensions(task.pixels.width, task.pixels.height);
+		if (task.format === "avif" && !fitsAvif(task.pixels, mobile)) throw new Error(AVIF_TOO_LARGE);
 		const pixels = task.format === "jpeg" ? matte(task.pixels, "#ffffff") : task.pixels;
 		return encode(pixels, task.format, task.quality ?? 100, task.quality === null);
 	}
@@ -589,8 +607,7 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 			const bytes = new Uint8Array(picture.bytes),
 				h = header(bytes, picture.name);
 			if (task.format === "pdf" && h.kind === "jpeg") return { bytes, header: h, pixels: null };
-			const pixels =
-				h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, mobile, "srgb");
+			const pixels = h.kind === "svg" ? (await openSVG(bytes, mobile)).pixels : await decode(bytes, h, "srgb");
 			return { pixels, bytes, header: h };
 		});
 	}
@@ -599,7 +616,7 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 	const svg = h.kind === "svg" ? await openSVG(bytes, mobile) : null;
 	// These writers consume sRGB samples. Ask the browser to convert while decoding.
 	const srgb = task.op === "optimize" && (task.recipe.type === "gif" || task.recipe.type === "svg");
-	const pixels = svg?.pixels ?? (await decode(bytes, h, mobile, srgb ? "srgb" : undefined));
+	const pixels = svg?.pixels ?? (await decode(bytes, h, srgb ? "srgb" : undefined));
 	const before = svg?.info ?? info(pixels, h);
 	if (task.op === "inspect") return before;
 	if (task.op === "preview")
@@ -619,7 +636,7 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 			r.detail === "number" || r.detail === "size" ? 0 : profiles[r.detail].min,
 			async (b, recipe) => {
 				const embedded = header(b),
-					image = await decode(b, embedded, mobile);
+					image = await decode(b, embedded);
 				return optimize(b, embedded, image, info(image, embedded), recipe, mobile);
 			},
 		);

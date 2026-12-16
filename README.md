@@ -88,11 +88,12 @@ Everything runs on your device. There is no account, tracking or advertising. Ou
 
 ## Limits
 
-- Very large pictures are left alone: over 64 MB or 24 megapixels on a computer, and 24 MB or 8 megapixels on a phone.
+- Very large pictures are left alone: over 26 megapixels, or over 64 MB on a computer and 24 MB on a phone. The 24 megapixel photos of newer phones fit.
+- On a phone, photos over 16 megapixels cannot become an AVIF, because that takes too much memory. An iPhone cannot edit pictures over 16.7 megapixels or save them as JPEG: optimize them as WebP or with a smaller longest side.
 - Animated GIFs become animated WebP. Other animations are kept as they are.
 - A photo file can hold more than you see, such as a motion clip or a second angle. Only the picture you see survives being made smaller. **Every pixel** leaves such files whole.
 - Links inside encrypted notes cannot be seen or updated.
-- Tested on Linux with Obsidian 1.13.4 and 1.15.1, and with Obsidian's phone layout emulated. It has not been tested on a real phone.
+- Tested on Linux with Obsidian 1.13.4 and 1.15.1, and with Obsidian's phone layout emulated. The compression also ran in the web view of an emulated Android phone with 4 GB of memory, and against a stand-in for what an iPhone's browser cannot do. It has not been tested on a real phone.
 
 ## Install
 

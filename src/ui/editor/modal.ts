@@ -1,4 +1,5 @@
 import { Modal, Notice, setIcon, type TFile } from "obsidian";
+import { canvasHolds, release } from "../../canvas";
 import type { PictureKind, Tone } from "../../contracts";
 import type ImageStation from "../../main";
 import { icon, redraw, tip } from "../controls";
@@ -98,6 +99,17 @@ export async function openEditor(plugin: ImageStation, file: TFile): Promise<voi
 			await image.decode();
 		} finally {
 			URL.revokeObjectURL(url);
+		}
+		const probe = createEl("canvas", { attr: { width: image.naturalWidth, height: image.naturalHeight } });
+		const context = probe.getContext("2d");
+		const holds = !!context && canvasHolds(context);
+		release(probe);
+		if (!holds) {
+			new Notice(
+				"This picture is too large to edit on this device. Optimize it with a smaller longest side first.",
+				10_000,
+			);
+			return;
 		}
 		new EditorModal(plugin, file, image, APART[info.kind] ?? null, bytes).open();
 	} catch (error) {

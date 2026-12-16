@@ -1,5 +1,22 @@
 
-export function assess(a: Uint8Array | number[], b: Uint8Array | number[], w: number, h: number): Float64Array;
+/**
+ * Compares two pictures of the same size, handed over in strips from the top. Every strip but the last has to hold
+ * whole blocks of eight rows.
+ */
+export class Judge {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * False when the strips cannot be compared or differ in how see-through they are. That settles it.
+     */
+    compare(a: Uint8Array | number[], b: Uint8Array | number[]): boolean;
+    distance(): number;
+    constructor(width: number);
+    /**
+     * 1 only when every pixel is the same.
+     */
+    score(): number;
+}
 
 export function palette(src: Uint8Array | number[], w: number, h: number, gif: boolean, limit: number, hard: boolean): Uint8Array | undefined;
 

@@ -121,7 +121,7 @@ pub fn indices(data: &[u8], w: usize, depth: usize, hard: bool) -> Option<Vec<u8
 
 #[wasm_bindgen]
 pub fn refilter(data: &[u8], w: usize, h: usize, bpp: usize, hard: bool) -> Option<Vec<u8>> {
-    if !super::valid(w, h) || ![2, 4, 6, 8].contains(&bpp) || w * h * bpp > 96_000_000 {
+    if !super::valid(w, h) || ![2, 4, 6, 8].contains(&bpp) || w * h * bpp > 4 * super::MAX_PIXELS {
         return None;
     }
     let stride = w * bpp;

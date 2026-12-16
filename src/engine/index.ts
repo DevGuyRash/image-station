@@ -1,5 +1,6 @@
 import { Platform } from "obsidian";
 import { PictureError, type EngineCallOptions, type PictureEngine, type OptimizeOutcome } from "../contracts";
+import { canvasHolds } from "../canvas";
 import source from "worker:./worker";
 import {
 	dimensions,
@@ -24,6 +25,7 @@ async function respond(request: WorkerRequest, signal: AbortSignal, pictures?: P
 	if (request.op === "write") {
 		canvas.width = request.pixels.width;
 		canvas.height = request.pixels.height;
+		if (!canvasHolds(ctx)) throw new Error();
 		ctx.putImageData(request.pixels, 0, 0);
 		return new Promise<Blob>((resolve, reject) =>
 			canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), request.type, request.quality),
@@ -39,9 +41,10 @@ async function respond(request: WorkerRequest, signal: AbortSignal, pictures?: P
 		signal.throwIfAborted();
 		const width = request.width ?? image.naturalWidth,
 			height = request.height ?? image.naturalHeight;
-		dimensions(width, height, Platform.isMobile);
+		dimensions(width, height);
 		canvas.width = width;
 		canvas.height = height;
+		if (!canvasHolds(ctx)) throw new Error();
 		ctx.drawImage(image, 0, 0, width, height);
 	} finally {
 		signal.removeEventListener("abort", stop);
@@ -94,17 +97,16 @@ export function createEngine(): PictureEngine {
 				job.worker = worker;
 				active.add(job);
 				const controller = new AbortController();
-				const fail = () =>
-					finish(new PictureError("This picture could not be processed. It may be damaged or too large."));
-				// A codec call can outlast the search. Keep the latest checked file
-				// on this side of the worker so a timed-out encode cannot erase it.
+				// A codec call can outlast the search or run out of memory. Keep the latest
+				// checked file on this side of the worker, so that neither can erase it.
 				let candidate: OptimizeOutcome | undefined;
-				const outOfTime = () => {
-					if (!candidate)
-						return finish(new PictureError("This took too long, so it was stopped. Try a smaller copy."));
+				function stop(reason: string) {
+					if (!candidate) return finish(new PictureError(reason));
 					worker.terminate();
 					finish(candidate, false);
-				};
+				}
+				const fail = () => stop("This picture could not be processed. It may be damaged or too large.");
+				const outOfTime = () => stop("This took too long, so it was stopped. Try a smaller copy.");
 				let timer = window.setTimeout(outOfTime, 60000);
 				const detach = job.detach;
 				job.detach = () => {
@@ -146,7 +148,8 @@ export function createEngine(): PictureEngine {
 					} else if ("result" in data && data.result instanceof Uint8Array && isRetouch(job.task)) {
 						const { width, height, colorSpace } = job.task.pixels;
 						finish(new ImageData(new Uint8ClampedArray(data.result.buffer), width, height, { colorSpace }));
-					} else finish("error" in data ? new PictureError(data.error) : data.result);
+					} else if ("error" in data) stop(data.error);
+					else finish(data.result);
 				};
 				// Cloning an ImageData serializes the entire picture. Transfer one private copy instead.
 				if (isRetouch(job.task)) {
@@ -175,7 +178,7 @@ export function createEngine(): PictureEngine {
 			if (disposed || signal?.aborted) throw new DOMException("Cancelled", "AbortError");
 			if (task.op === "encode") {
 				try {
-					dimensions(task.pixels.width, task.pixels.height, mobile);
+					dimensions(task.pixels.width, task.pixels.height);
 				} catch {
 					throw new PictureError("This picture is too large to save safely. Try a smaller copy.");
 				}

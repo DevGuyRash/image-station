@@ -20,9 +20,9 @@ interface Page {
 	header: Header;
 }
 
-export async function readRare(bytes: Bytes, h: Header, mobile: boolean): Promise<ImageData> {
-	dimensions(h.width, h.height, mobile);
-	const t = h.kind === "tiff" ? tiffDirectory(bytes, h, mobile) : null;
+export async function readRare(bytes: Bytes, h: Header): Promise<ImageData> {
+	dimensions(h.width, h.height);
+	const t = h.kind === "tiff" ? tiffDirectory(bytes, h) : null;
 	if (t && h.extra) throw new Error("This TIFF has several pages. Export a single page first.");
 	if (h.kind === "exr" && h.extra) throw new Error("This picture has several layers. Export a flat copy first.");
 	if (t?.palette) {

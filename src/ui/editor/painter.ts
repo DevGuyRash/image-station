@@ -1,3 +1,4 @@
+import { canvasHolds, release } from "../../canvas";
 import type { Cut, PictureEngine } from "../../contracts";
 import { apply, around, type Box, type Point, type Size } from "./geometry";
 import { cornersOfArea, drawMark, drawSpotlights, roundedPath } from "./marks";
@@ -26,10 +27,20 @@ function contextOf(canvas: HTMLCanvasElement, reading = false): CanvasRenderingC
 	return context;
 }
 
-function sized(canvas: HTMLCanvasElement, state: EditState, { region, scale }: Frame): void {
+/** A border or a larger saved size can need more room than the picture did when the editor opened. */
+function sized(
+	canvas: HTMLCanvasElement,
+	state: EditState,
+	{ region, scale }: Frame,
+	reading = false,
+): CanvasRenderingContext2D {
 	const size = viewSize(state, region);
 	canvas.width = Math.max(1, Math.round(size.width * scale));
 	canvas.height = Math.max(1, Math.round(size.height * scale));
+	const context = contextOf(canvas, reading);
+	if (!canvasHolds(context))
+		throw new Error("This is too large for this device. Choose a smaller one under Picture size.");
+	return context;
 }
 
 /**
@@ -126,6 +137,7 @@ export class Painter {
 		const layer = await this.photo(state, { region: state.crop, scale });
 		const canvas = createEl("canvas");
 		this.compose(canvas, state, { region: whole, scale }, false, layer);
+		release(layer.canvas);
 		return canvas;
 	}
 
@@ -135,8 +147,7 @@ export class Painter {
 
 	private raw(state: EditState, frame: Frame, reading = false): Frame & { canvas: HTMLCanvasElement } {
 		const canvas = createEl("canvas");
-		sized(canvas, state, frame);
-		const context = contextOf(canvas, reading);
+		const context = sized(canvas, state, frame, reading);
 		place(context, state, frame);
 		const { width, height } = this.size;
 		context.translate(width / 2, height / 2);
@@ -212,8 +223,7 @@ export class Painter {
 		cropping: boolean,
 		layer: Frame & { canvas: HTMLCanvasElement },
 	): void {
-		sized(canvas, state, frame);
-		const context = contextOf(canvas);
+		const context = sized(canvas, state, frame);
 		const { crop, backdrop, corners, shadow } = state;
 		place(context, state, frame);
 		const outline = () => {

@@ -191,7 +191,7 @@ describe("choosing what happens to pictures", () => {
 	it("promises only what it can keep", async () => {
 		await createPicture("a.png", 300, 200);
 		const { originals } = await withPlugin((plugin) => plugin.settings);
-		// Read in one go, because the button is drawn again when the list changes.
+		// Read in one go, because these are drawn again when the list or a choice changes.
 		const saysOnRun = (words: string) =>
 			browser.waitUntil(
 				() =>
@@ -203,14 +203,24 @@ describe("choosing what happens to pictures", () => {
 					),
 				{ timeoutMsg: `the Optimize button does not say "${words}"` },
 			);
-		const keeps = $('.ims-recipe .checkbox-container[aria-label^="Keep camera details"]');
+		const keepsDetails = (possible: boolean) =>
+			browser.waitUntil(
+				() =>
+					browser.execute((possible) => {
+						const keeps = document.querySelector(
+							'.ims-recipe .checkbox-container[aria-label^="Keep camera details"]',
+						);
+						if (!keeps || keeps.classList.contains("is-disabled") === possible) return false;
+						return keeps.getAttribute("aria-label")!.includes("cannot hold camera details") !== possible;
+					}, possible),
+				{ timeoutMsg: `keeping camera details is not ${possible ? "possible" : "blocked with a reason"}` },
+			);
 		await optimizeAll();
 		await saysOnRun("You can undo it");
 		await choose("avif");
-		await expect(keeps).toHaveAttribute("aria-label", expect.stringContaining("cannot hold camera details"));
-		await expect(keeps).toHaveElementClass("is-disabled");
+		await keepsDetails(false);
 		await choose("webp");
-		await expect(keeps).not.toHaveElementClass("is-disabled");
+		await keepsDetails(true);
 		await withPlugin((plugin) => {
 			plugin.settings.originals = { keep: "never" };
 			return plugin.openStation("library");

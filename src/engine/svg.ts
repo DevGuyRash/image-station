@@ -35,15 +35,15 @@ export async function openSVG(bytes: Bytes, mobile: boolean) {
 	}
 	width = Math.round(width);
 	height = Math.round(height);
-	dimensions(width || 300, height || 150, mobile);
+	dimensions(width || 300, height || 150);
 	let animated = /<(?:animate\w*|set|discard)\b|@(?:-webkit-)?keyframes\b|\banimation(?:-name)?\s*:/i.test(text);
 	// Bound raster children before the document renderer allocates them.
 	let total = 0;
 	for (const embedded of embeddedPictures(text)) {
-		dimensions(embedded.width, embedded.height, mobile);
+		dimensions(embedded.width, embedded.height);
 		animated ||= embedded.animated;
 		total += embedded.width * embedded.height;
-		if (total > (mobile ? 16 : 48) * 1e6)
+		if (total > (mobile ? 26 : 48) * 1e6)
 			throw new Error("This SVG contains too many large pictures. Try a smaller copy.");
 	}
 	const pixels = await rasterSVG(text, width || 300, height || 150);
