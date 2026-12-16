@@ -1,6 +1,6 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
-import { createNote, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
+import { chooseMenuItem, createNote, openEditor, paths, press, readNote, withPlugin } from "../ui-helpers";
 
 type Rect = [color: string, x: number, y: number, width: number, height: number];
 type Spot = [x: number, y: number];
@@ -75,10 +75,13 @@ const slide = (name: string, value: number) =>
 		value,
 	);
 
+/** The picture is drawn on the next frame, and a click there has to find it. */
+const drawn = () =>
+	browser.execute(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 /** Points are parts of what is on screen: 0, 0 is its top left corner and 1, 1 its bottom right one. */
 async function stroke(...points: Spot[]): Promise<void> {
-	// The picture is drawn on the next frame, and a click there has to find it.
-	await browser.execute(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	await drawn();
 	const origin = $(".ims-editor-canvas");
 	const { width, height } = await origin.getSize();
 	const spots = points.map(([x, y]) => ({
@@ -204,7 +207,7 @@ describe("editing a picture", () => {
 		await stroke([0.2, 0.6]);
 		await browser.keys("Hi".split(""));
 		await tool("move");
-		await $(".ims-editor-canvas").waitForDisplayed();
+		await drawn();
 		const origin = $(".ims-editor-canvas");
 		const { width, height } = await origin.getSize();
 		const spot = { origin, x: Math.round(-0.29 * width), y: Math.round(0.13 * height) };
@@ -307,7 +310,8 @@ describe("editing a picture", () => {
 		await swatch("Blue");
 		const type = $(".ims-editor-save-as .ims-picker");
 		await type.click();
-		await $('//*[contains(@class,"menu-item")][.//*[normalize-space()="WebP"]]').click();
+		await chooseMenuItem("WebP");
+		await expect(type).toHaveText("WebP");
 		await save();
 		expect(await paths()).toContain("shot.webp");
 		expect(await readNote("A.md")).toBe("![[shot.webp]]\n");
@@ -362,6 +366,18 @@ describe("editing a picture", () => {
 		expect(overlap).toBeGreaterThan(50);
 	});
 
+	it("keeps the tools where they are when the weight of the new file appears", async () => {
+		await paint("plain.png", 800, 600, [["#3366aa", 0, 0, 800, 600]]);
+		await openEditor("plain.png");
+		const rail = $(".ims-editor-rail");
+		const before = (await rail.getLocation()).y;
+		await tool("shape");
+		await stroke([0.2, 0.2], [0.6, 0.6]);
+		const weight = $(".ims-editor-weight");
+		await browser.waitUntil(async () => /\d/.test(await weight.getText()));
+		expect((await rail.getLocation()).y).toBe(before);
+	});
+
 	it("asks before throwing work away, and only then", async () => {
 		await paint("page.png", 400, 300, [["#ffffff", 0, 0, 400, 300]]);
 		await openEditor("page.png");
@@ -386,6 +402,7 @@ describe("editing a picture", () => {
 		await browser.waitUntil(async () => (await title.getText()) === "shot 1.png");
 		await press("Edit", ".ims-wide-modal");
 		await $(".ims-editor").waitForDisplayed();
-		expect(await $$(".ims-wide-modal").length).toBe(1);
+		// On a phone the viewer slides away while the editor is already there.
+		await browser.waitUntil(async () => (await $$(".ims-wide-modal").length) === 1);
 	});
 });

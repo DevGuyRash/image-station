@@ -157,7 +157,10 @@ export async function openEditor(path: string): Promise<void> {
 }
 
 export async function chooseMenuItem(title: string): Promise<void> {
-	const item = $(`//*[contains(@class,"menu-item-title") and normalize-space()="${title}"]`);
+	// Menus that explain each choice keep the name in an element of its own.
+	const item = $(
+		`//*[contains(@class,"ims-menu-name") or contains(@class,"menu-item-title")][normalize-space()="${title}"]`,
+	);
 	await item.waitForDisplayed({ timeoutMsg: `no menu item called "${title}"` });
 	await standStill(item);
 	await item.click();

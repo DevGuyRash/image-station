@@ -34,6 +34,8 @@ export interface Desk {
 	restyle(change: Partial<Style>): void;
 	choose(change: { cropShape?: string; cutTolerance?: number; cutConnected?: boolean }): void;
 	remove(): void;
+	/** Opens the selected words for typing. */
+	rewrite(): void;
 	duplicate(): void;
 	toFront(): void;
 	improve(): Promise<void>;
@@ -483,6 +485,12 @@ function renderMarks(panel: HTMLElement, desk: Desk): void {
 	}
 	if (!selected) return;
 	const more = panel.createDiv({ cls: "ims-panel-section ims-panel-row" });
+	if (selected.tool === "text")
+		actionButton(
+			more,
+			{ icon: "text-cursor-input", text: "Change the words", detail: "Or tap the words twice." },
+			() => desk.rewrite(),
+		);
 	actionButton(
 		more,
 		{ icon: "copy", text: "Duplicate", detail: "Makes another one just like it. Ctrl or Cmd and D." },

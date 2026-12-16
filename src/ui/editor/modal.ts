@@ -118,6 +118,7 @@ class EditorModal extends Modal {
 	private painting = 0;
 	private pointers = new Map<number, Point>();
 	private drag: Drag | null = null;
+	private lastTap: { at: Point; time: number } | null = null;
 	private spaceHeld = false;
 	private typing: { finish(keep: boolean): void; place(): void } | null = null;
 
@@ -168,7 +169,6 @@ class EditorModal extends Modal {
 		);
 
 		this.board.addEventListener("pointerdown", (event) => this.onPointerDown(event));
-		this.board.addEventListener("dblclick", (event) => this.onDoubleClick(event));
 		this.board.addEventListener(
 			"wheel",
 			(event) => {
@@ -471,7 +471,11 @@ class EditorModal extends Modal {
 			const { drag } = this;
 			this.drag = null;
 			if (last.type === "pointercancel") drag?.cancel();
-			else drag?.end(last, moved);
+			else {
+				drag?.end(last, moved);
+				if (moved) this.lastTap = null;
+				else this.onTap(last);
+			}
 		};
 		window.addEventListener("pointermove", move);
 		window.addEventListener("pointerup", end);
@@ -497,7 +501,11 @@ class EditorModal extends Modal {
 		const common = { id: this.newId(), color: this.style.color, size: markSize(this.style.thickness, this.size) };
 		const upright = inverse(viewTurn(this.state));
 		if (tool === "text")
-			return click(() => this.write({ ...common, tool, look: this.style.look, at: point, text: "", upright }));
+			return click(() =>
+				this.write(
+					this.wordsAt(point) ?? { ...common, tool, look: this.style.look, at: point, text: "", upright },
+				),
+			);
 		if (tool === "step")
 			return click(() => {
 				this.commit(
@@ -629,12 +637,27 @@ class EditorModal extends Modal {
 
 	// ------------------------------------------------------------ text
 
-	private onDoubleClick(event: MouseEvent): void {
-		const point = this.view.toPicture(this.onBoard(event));
-		const found = [...this.state.marks]
+	/** Two quick taps on words open them. Phones send no reliable double click. */
+	private onTap(event: PointerEvent): void {
+		const at = this.onBoard(event);
+		const { lastTap } = this;
+		this.lastTap = { at, time: event.timeStamp };
+		if (!lastTap || event.timeStamp - lastTap.time > 500) return;
+		if (Math.hypot(at.x - lastTap.at.x, at.y - lastTap.at.y) > 20) return;
+		this.lastTap = null;
+		const words = this.wordsAt(this.view.toPicture(at));
+		if (words) this.write(words);
+	}
+
+	private wordsAt(point: Point): TextMark | undefined {
+		return [...this.state.marks]
 			.reverse()
-			.find((mark) => mark.tool === "text" && touches(mark, point, 4 / this.view.scale));
-		if (found?.tool === "text") this.write(found);
+			.find((mark): mark is TextMark => mark.tool === "text" && touches(mark, point, 4 / this.view.scale));
+	}
+
+	private rewrite(): void {
+		const { selected } = this;
+		if (selected?.tool === "text") this.write(selected);
 	}
 
 	/** Typing happens right on the picture, in the place and size the words will have. */
@@ -856,6 +879,7 @@ class EditorModal extends Modal {
 				if (cutTolerance === undefined) this.renderPanel();
 			},
 			remove: () => this.remove(),
+			rewrite: () => this.rewrite(),
 			duplicate: () => this.duplicate(),
 			toFront: () => this.toFront(),
 			improve: () => this.improve(),

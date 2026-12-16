@@ -2189,7 +2189,7 @@
 
 	.ims-editor-panel {
 		order: 2;
-		max-height: 26vh;
+		height: 26vh;
 	}
 
 	.ims-editor-rail {
@@ -2217,13 +2217,17 @@
 		font-size: var(--font-ui-smaller);
 	}
 
+	/* Two lines whatever they say, or the tools would jump away from a thumb about to land on them. */
 	.ims-editor-footer {
+		flex-direction: column;
+		flex-wrap: nowrap;
+		align-items: stretch;
 		padding-top: var(--size-4-2);
 	}
 
-	/* One line whatever it says, or the tools would jump away from a thumb about to land on them. */
 	.ims-editor-save-as,
-	.ims-editor-weight {
+	.ims-editor-weight,
+	.ims-editor-buttons {
 		flex-wrap: nowrap;
 		white-space: nowrap;
 	}
@@ -2232,12 +2236,10 @@
 		display: none;
 	}
 
-	.ims-editor-buttons {
-		flex: 1;
-	}
-
 	.ims-editor-buttons .ims-action {
-		flex: 1;
+		flex: 1 1 auto;
+		min-width: 0;
+		padding-inline: var(--size-4-2);
 	}
 
 	.ims-looks {
