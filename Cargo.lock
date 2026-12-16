@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "image-station-formats"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "hayro-jpeg2000",
@@ -164,14 +164,14 @@ dependencies = [
 
 [[package]]
 name = "image-station-retouch"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "image-station-shrink"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "wasm-bindgen",
  "weezl",

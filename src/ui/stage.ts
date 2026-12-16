@@ -68,6 +68,7 @@ export class CompareStage {
 			this.element.removeClass("is-empty");
 			if (changed || this.fitted) this.fit();
 		});
+		this.before.addEventListener("error", () => this.clear("This picture could not be shown. It may be damaged."));
 		this.element.addEventListener("wheel", (event) => this.onWheel(event), { passive: false });
 		this.element.addEventListener("dblclick", (event) => {
 			if ((event.target as Node).instanceOf(HTMLButtonElement)) return;

@@ -1,4 +1,4 @@
-import { type Menu, Notice, Plugin, TFile } from "obsidian";
+import { Notice, Plugin, TFile } from "obsidian";
 import type {
 	CopyFormat,
 	Display,
@@ -13,6 +13,7 @@ import type {
 import { createDisplay } from "./display/index";
 import { createEngine } from "./engine/index";
 import { DEFAULT_SETTINGS, readSettings } from "./settings";
+import { copyPicture } from "./ui/clipboard";
 import { ViewModal } from "./ui/compare-modal";
 import { openEditor } from "./ui/editor/modal";
 import { countPictures, describeChange, errorText, formatBytes } from "./ui/format";
@@ -32,7 +33,7 @@ export default class ImageStation extends Plugin {
 	actions!: PictureActions;
 	display!: Display;
 	station!: StationStore;
-	private menus!: PictureMenus;
+	menus!: PictureMenus;
 	private lastNotePath: string | null = null;
 
 	override async onload(): Promise<void> {
@@ -120,6 +121,7 @@ export default class ImageStation extends Plugin {
 			"Optimize this picture",
 			(file) => void this.optimizeNow([file], this.settings.recipe),
 		);
+		onPicture("copy-picture", "Copy this picture", (file) => void copyPicture(this, file));
 		onPicture("edit-picture", "Edit this picture", (file) => void this.edit(file));
 		this.addCommand({ id: "undo", name: "Put back the last change", callback: () => void this.undoLast() });
 	}
@@ -155,8 +157,11 @@ export default class ImageStation extends Plugin {
 		return this.lastNotePath ? this.app.vault.getFileByPath(this.lastNotePath) : null;
 	}
 
-	/** One-click optimizing: no station, just a message with the result and a way back. */
-	async optimizeNow(files: TFile[], recipe: Recipe): Promise<void> {
+	/**
+	 * One-click optimizing: no station, just a message with the result and a way back. Returns the pictures that changed,
+	 * which are new files.
+	 */
+	async optimizeNow(files: TFile[], recipe: Recipe): Promise<TFile[]> {
 		const working = new Notice(
 			files.length === 1 ? `Working on ${files[0]?.name ?? ""}` : `Working on ${countPictures(files.length)}`,
 			0,
@@ -167,7 +172,7 @@ export default class ImageStation extends Plugin {
 			const first = items[0];
 			if (!done.length) {
 				void this.announce(first?.detail ?? "Nothing needed changing.");
-				return;
+				return [];
 			}
 			const before = done.reduce((sum, { sizeBefore }) => sum + sizeBefore, 0);
 			const after = done.reduce((sum, { sizeAfter }) => sum + (sizeAfter ?? 0), 0);
@@ -175,8 +180,10 @@ export default class ImageStation extends Plugin {
 				`${formatBytes(before)} to ${formatBytes(after)}, ${describeChange(before, after)}.`,
 				runId,
 			);
+			return done.flatMap(({ newPath }) => this.app.vault.getFileByPath(newPath ?? "") ?? []);
 		} catch (error) {
 			void this.announce(errorText(error));
+			return [];
 		} finally {
 			working.hide();
 		}
@@ -229,10 +236,6 @@ export default class ImageStation extends Plugin {
 			void this.saveSettings();
 		}
 		this.station.trigger("rules");
-	}
-
-	addPictureItems(menu: Menu, file: TFile): void {
-		this.menus.addPictureItems(menu, file);
 	}
 
 	view(file: TFile): void {

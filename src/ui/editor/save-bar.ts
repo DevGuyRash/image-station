@@ -1,10 +1,11 @@
-import { Notice, type TFile } from "obsidian";
+import type { TFile } from "obsidian";
 import { release } from "../../canvas";
 import type { StillFormat } from "../../contracts";
 import type ImageStation from "../../main";
 import { wayBack } from "../../words";
+import { canvasAsPng, copyToClipboard } from "../clipboard";
 import { actionButton, redraw, renderChange, renderPicker, type Choice } from "../controls";
-import { errorText, formatBytes } from "../format";
+import { formatBytes } from "../format";
 import type { Painter } from "./painter";
 import { outputSize, type EditState } from "./state";
 
@@ -96,24 +97,13 @@ export class SaveBar {
 		return bytes;
 	}
 
-	/** PNG is the one type every app takes from a clipboard. */
-	private async toClipboard(): Promise<void> {
-		const { state } = this;
+	/** The picture as it looks now. */
+	copy(): void {
+		const { state, painter } = this;
 		if (!state) return;
-		const png = this.painter
-			.finished(state)
-			.then((canvas) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png")))
-			.then((blob) => {
-				if (!blob) throw new Error("This picture is too large to copy on this device.");
-				return blob;
-			});
-		try {
-			// Handed over as a promise, because a phone only allows this right after a tap.
-			await this.bar.win.navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-			new Notice("Copied. Paste it wherever you need it.");
-		} catch (error) {
-			new Notice(errorText(error), 10_000);
-		}
+		void copyToClipboard(
+			painter.finished(state).then((canvas) => canvasAsPng(canvas).finally(() => release(canvas))),
+		);
 	}
 
 	/** Choosing another type is reason enough to save. */
@@ -181,7 +171,7 @@ export class SaveBar {
 					text: "Copy",
 					detail: "Puts the edited picture on the clipboard, to paste it somewhere else. Nothing is saved.",
 				},
-				() => void this.toClipboard(),
+				() => this.copy(),
 			);
 			const copy = actionButton(
 				row,

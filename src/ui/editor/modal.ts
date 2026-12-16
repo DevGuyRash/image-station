@@ -1,4 +1,4 @@
-import { Modal, Notice, setIcon, type TFile } from "obsidian";
+import { Menu, Modal, Notice, setIcon, type TFile } from "obsidian";
 import { canvasHolds, release } from "../../canvas";
 import type { PictureKind, Tone } from "../../contracts";
 import type ImageStation from "../../main";
@@ -227,6 +227,20 @@ class EditorModal extends Modal {
 			},
 			{ passive: false },
 		);
+		this.board.addEventListener("contextmenu", (event) => {
+			// Holding a finger or pen still also asks for a menu, and here that can be the start of a drawing. On an iPhone
+			// or iPad, Obsidian makes that event itself and does not say what caused it.
+			if (event.pointerType !== "mouse" || event.target instanceof HTMLTextAreaElement) return;
+			event.preventDefault();
+			new Menu()
+				.addItem((item) =>
+					item
+						.setTitle("Copy picture")
+						.setIcon("clipboard-copy")
+						.onClick(() => this.saveBar.copy()),
+				)
+				.showAtMouseEvent(event);
+		});
 		this.observer = new ResizeObserver(() => {
 			if (this.view.fitted) this.fit();
 			else this.repaint();

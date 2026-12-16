@@ -443,6 +443,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				prepareNew(pictures[i]!, recipes[i]!, items[i]!, signal, where, i + 1),
 			);
 		},
+		readWebPicture: (url) => download(url, new AbortController().signal),
 		saveWebPictures(pictures, recipe) {
 			const unique = [...new Map(pictures.map((pic) => [pic.file.path + "\n" + pic.url, pic])).values()];
 			const items: JobItem[] = unique.map(({ url }) => ({ path: url, status: "waiting", sizeBefore: 0 }));

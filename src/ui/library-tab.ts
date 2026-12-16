@@ -1,6 +1,7 @@
 import { Component, debounce, Menu, Notice, setIcon, type TFile } from "obsidian";
 import type { LibraryPicture, LibraryReport } from "../contracts";
 import type ImageStation from "../main";
+import { copyPicture } from "./clipboard";
 import { actionButton, icon, renderChoice, renderKind, renderPicker, tip, type Choice } from "./controls";
 import { confirm } from "./dialogs";
 import { countNotes, countPictures, errorText, formatBytes } from "./format";
@@ -293,7 +294,7 @@ export class LibraryTab extends Component {
 			event.preventDefault();
 			this.focus(file.path);
 			const menu = new Menu();
-			this.plugin.addPictureItems(menu, file);
+			this.plugin.menus.addPictureItems(menu, file);
 			menu.showAtMouseEvent(event);
 		});
 		return tile;
@@ -486,6 +487,12 @@ export class LibraryTab extends Component {
 		const add = (text: string, symbol: string, detail: string, action: () => void) =>
 			actionButton(buttons, { icon: symbol, text, detail }, action);
 		add("View", "maximize", "Shows it large. Scroll to zoom.", () => this.plugin.view(file));
+		add(
+			"Copy",
+			"clipboard-copy",
+			"Puts the picture on the clipboard, to paste it somewhere else.",
+			() => void copyPicture(this.plugin, file),
+		);
 		add(
 			"Edit",
 			"pencil",
