@@ -29,8 +29,7 @@ export type Result = PictureInfo | OptimizeOutcome | Blob | Bytes | ImageData | 
 // Some WebViews only expose a canvas on the document. SVG also needs an image element.
 export type Render =
 	| { op: "read"; blob: Blob; colorSpace?: PredefinedColorSpace; width?: number; height?: number }
-	| { op: "write"; pixels: ImageData; type: string; quality: number }
-	| { op: "scale"; pixels: ImageData; width: number; height: number };
+	| { op: "write"; pixels: ImageData; type: string; quality: number };
 export type Reply = { result: Result } | { error: string } | { render: Render };
 
 export function dimensions(width: number, height: number, mobile: boolean) {

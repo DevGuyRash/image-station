@@ -17,3 +17,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen.workspace = true
+zlib-rs = { version = "0.6.10", default-features = false, features = ["std"] }
+weezl = "0.1"

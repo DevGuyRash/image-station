@@ -102,7 +102,17 @@ export function header(b: Bytes, name = ""): Header {
 				data = b.subarray(i + 8, i + 8 + n);
 			requireValid(i + 12 + n <= b.length);
 			if (id === "iCCP" || id === "cICP") h.profile = true;
-			if (id === "acTL") h.animated = true;
+			if (id === "acTL") {
+				requireValid(n === 8);
+				h.animated = true;
+				h.loops = v.getUint32(i + 12);
+				h.delays = [];
+			}
+			if (id === "fcTL") {
+				requireValid(n === 26 && h.delays);
+				const ms = (1000 * v.getUint16(i + 28)) / (v.getUint16(i + 30) || 100);
+				h.delays.push(ms);
+			}
 			if (["tEXt", "zTXt", "iTXt"].includes(id)) {
 				const key = string(data, 0, 80).split("\0")[0]!;
 				if (personal.test(key)) h.camera = true;
@@ -172,7 +182,16 @@ export function header(b: Bytes, name = ""): Header {
 				h.height = 1 + ((bits >>> 14) & 16383);
 			}
 			if (id === "ICCP") h.profile = true;
-			if (id === "ANIM" || id === "ANMF") h.animated = true;
+			if (id === "ANIM") {
+				requireValid(n === 6);
+				h.animated = true;
+				h.loops = v.getUint16(i + 12, true);
+				h.delays = [];
+			}
+			if (id === "ANMF") {
+				requireValid(n >= 16 && h.delays);
+				h.delays.push(v.getUint32(i + 20, true) & 0xffffff);
+			}
 			if (id === "EXIF") h.exif = string(data, 0, 6) === "Exif\0\0" ? data.subarray(6) : data;
 			if (id === "XMP ") h.xmp = data;
 			i += 8 + n + (n % 2);

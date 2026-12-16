@@ -16,34 +16,23 @@ async function render(request: Render, signal: AbortSignal) {
 			canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), request.type, request.quality),
 		);
 	}
-	if (request.op === "scale") {
-		const temp = createEl("canvas");
-		temp.width = request.pixels.width;
-		temp.height = request.pixels.height;
-		temp.getContext("2d", { colorSpace })!.putImageData(request.pixels, 0, 0);
-		canvas.width = request.width;
-		canvas.height = request.height;
-		ctx.imageSmoothingQuality = "high";
-		ctx.drawImage(temp, 0, 0, canvas.width, canvas.height);
-	} else {
-		const image = new Image();
-		const url = URL.createObjectURL(request.blob);
-		const stop = () => image.removeAttribute("src");
-		signal.addEventListener("abort", stop);
-		try {
-			image.src = url;
-			await image.decode();
-			signal.throwIfAborted();
-			const width = request.width ?? image.naturalWidth,
-				height = request.height ?? image.naturalHeight;
-			dimensions(width, height, Platform.isMobile);
-			canvas.width = width;
-			canvas.height = height;
-			ctx.drawImage(image, 0, 0, width, height);
-		} finally {
-			signal.removeEventListener("abort", stop);
-			URL.revokeObjectURL(url);
-		}
+	const image = new Image();
+	const url = URL.createObjectURL(request.blob);
+	const stop = () => image.removeAttribute("src");
+	signal.addEventListener("abort", stop);
+	try {
+		image.src = url;
+		await image.decode();
+		signal.throwIfAborted();
+		const width = request.width ?? image.naturalWidth,
+			height = request.height ?? image.naturalHeight;
+		dimensions(width, height, Platform.isMobile);
+		canvas.width = width;
+		canvas.height = height;
+		ctx.drawImage(image, 0, 0, width, height);
+	} finally {
+		signal.removeEventListener("abort", stop);
+		URL.revokeObjectURL(url);
 	}
 	return ctx.getImageData(0, 0, canvas.width, canvas.height, { colorSpace });
 }

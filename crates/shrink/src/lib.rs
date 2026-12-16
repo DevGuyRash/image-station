@@ -1,9 +1,10 @@
-//! Compression: JPEG and PNG encoding, lossless repacking, palettes, scaling and the look-alike check.
+//! Bounded kernels for the picture worker. All dimensions are in pixels.
+mod jpeg;
+mod pack;
+mod palette;
+mod quality;
+mod resize;
 
-use wasm_bindgen::prelude::*;
-
-/// Proves that the module loads.
-#[wasm_bindgen]
-pub fn ready() -> bool {
-    true
+fn valid(w: usize, h: usize) -> bool {
+    (1..=16383).contains(&w) && (1..=16383).contains(&h) && w * h <= 24_000_000
 }
