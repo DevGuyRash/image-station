@@ -43,7 +43,10 @@ export interface Recipe {
 	targetBytes: number;
 	/** thorough: try more ways and search harder. Several times slower, never larger. */
 	effort: "normal" | "thorough";
-	/** Used with a chosen type only: turns SVG drawings into it too. Otherwise they are left as they are. */
+	/**
+	 * Used with a chosen type only: turns SVG drawings into it too, and files another app can still take apart, such
+	 * as Excalidraw pictures and layered Photoshop documents. Otherwise they are left as they are.
+	 */
 	drawings: boolean;
 	/** Longest side in pixels; larger pictures are scaled down. Null keeps every pixel. Never applies to SVG. */
 	maxEdge: number | null;

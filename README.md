@@ -19,7 +19,7 @@ If one picture needs something else, select it and choose **Only this one**. It 
 
 ![One picture with its own settings, marked in the list](docs/images/own.webp)
 
-SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.io can still open are left alone.
+SVG drawings stay drawings unless you ask. Pictures that Excalidraw or draw.io can still open, Photoshop files with layers and icons with several sizes are left alone.
 
 Rest the pointer on any button to see what it does.
 
@@ -29,7 +29,7 @@ You can also cap the longest side. Camera details such as the location are remov
 
 You do not have to open the station. Right-click a picture or a folder to optimize or convert it on the spot, or turn on **Optimize pictures as I add them** in the settings to shrink what you paste or drop into a note.
 
-For use outside Obsidian, **Save a copy as** in the same menu makes a PDF, TIFF, ICO, BMP or JPEG XL next to the picture. Select several pictures to put them in one PDF, a page each.
+For use outside Obsidian, **Save a copy as** in the same menu makes a PDF, TIFF, ICO, BMP or JPEG XL next to the picture. Select several pictures to put them in one PDF, a page each. Camera details such as the location are left out. Optimizing the folder later can turn these copies into WebP again, so keep them out of that run or move them where you need them.
 
 ## Decide how big pictures look
 
@@ -59,6 +59,8 @@ Right-click a picture and choose **Edit picture**.
 - **Border.** Space around the picture, round corners and a shadow, to make a screenshot stand out.
 
 Scroll or pinch to zoom, hold the space bar to move around, and hold the eye to see the original. Save over the picture or as a copy, in the type you want, with the size shown before you do. **Copy** puts the result on the clipboard without saving anything.
+
+Everything also works from the keyboard. Each tool has a letter, shown when you point at it. The arrow keys move the place to draw at, what is selected, or the crop. With Alt they change its size, and with Shift they go further. Enter draws, and with the Move tool it picks up one thing after another.
 
 ## Tidy up
 
