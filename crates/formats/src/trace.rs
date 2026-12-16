@@ -700,16 +700,39 @@ fn rings(pixels: &[Color], w: usize, color: Color) -> Option<String> {
         bands.push((r, width));
     }
     let mut error = 0.;
+    // Renderers smooth an edge with a handful of samples, which adds up along
+    // a ring but evens out in every stretch of four pixels. A gap does not.
+    let mut arcs: Vec<Vec<(f64, f64)>> = bands
+        .iter()
+        .map(|&(r, _)| vec![(0., 0.); (std::f64::consts::TAU * r / 4.) as usize])
+        .collect();
     for (i, p) in pixels.iter().enumerate() {
         let r = radius(i);
         let j = bands.partition_point(|&(center, width)| center + width / 2. + 0.5 < r);
-        let coverage = bands.get(j).map_or(0., |&(center, width)| {
-            (0.5 + width / 2. - (center - r).abs()).clamp(0., 1.)
-        });
-        error += (coverage - f64::from(p[3]) / f64::from(color[3])).powi(2);
-        if error > mass * 0.015 {
+        let found = f64::from(p[3]) / f64::from(color[3]);
+        let mut coverage = 0.;
+        if let Some(&(center, width)) = bands.get(j) {
+            coverage = (0.5 + width / 2. - (center - r).abs()).clamp(0., 1.);
+            if coverage > 0. || found > 0. {
+                let [u, v] = position(i, w);
+                let turn = (v - y).atan2(u - x) / std::f64::consts::TAU + 0.5;
+                let part = &mut arcs[j];
+                let at = ((turn * part.len() as f64) as usize).min(part.len() - 1);
+                part[at].0 += coverage;
+                part[at].1 += found;
+            }
+        }
+        error += (coverage - found).powi(2);
+        if error > mass * 0.05 {
             return None;
         }
+    }
+    if arcs
+        .iter()
+        .flatten()
+        .any(|&(model, found)| (model - found).abs() > 0.4 * model)
+    {
+        return None;
     }
     let mut svg = root(w, h);
     write!(
@@ -1236,16 +1259,36 @@ mod tests {
     // A symmetric curve repeats the same partial coverage in neighbouring pixels.
     #[test]
     fn thin_rings_are_circles_wherever_their_edges_fall() {
-        for (radius, width) in [(74., 1.), (60.5, 1.), (40., 1.5), (33.3, 2.), (80., 3.)] {
+        for (radius, width) in [(74f64, 1.), (60.5, 1.), (40., 1.5), (33.3, 2.), (80., 3.)] {
             let mut ring = vec![0u8; 192 * 192 * 4];
             for (i, p) in ring.chunks_exact_mut(4).enumerate() {
                 let r = ((i % 192) as f64 - 95.5).hypot((i / 192) as f64 - 95.5);
-                let cover: f64 = 0.5 + width / 2. - (r - radius as f64).abs();
+                let cover: f64 = 0.5 + width / 2. - (r - radius).abs();
                 p[3] = (cover.clamp(0., 1.) * 255.) as u8;
             }
             let svg = trace(&ring, 192, 1).unwrap();
             assert_eq!(svg.matches("<circle").count(), 1, "{radius} {width}");
         }
+    }
+
+    #[test]
+    fn coarse_edges_are_still_a_ring_but_a_gap_or_an_ellipse_is_not() {
+        let draw = |stretch: f64, gap: f64| {
+            let mut ring = vec![0u8; 192 * 192 * 4];
+            for (i, p) in ring.chunks_exact_mut(4).enumerate() {
+                let hits = (0..4).filter(|s| {
+                    let x = (i % 192) as f64 + (2 * (s % 2) + 1) as f64 / 4. - 96.;
+                    let y = (i / 192) as f64 + (2 * (s / 2) + 1) as f64 / 4. - 96.;
+                    let r = x.hypot(y * stretch);
+                    (73.5..74.5).contains(&r) && y.abs() >= gap / 2.
+                });
+                p[3] = (hits.count() * 255 / 4) as u8;
+            }
+            trace(&ring, 192, 1).is_some_and(|svg| svg.contains("<circle"))
+        };
+        assert!(draw(1., 0.));
+        assert!(!draw(1., 5.));
+        assert!(!draw(1.04, 0.));
     }
 
     #[test]
