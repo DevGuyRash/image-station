@@ -2,15 +2,17 @@ import type { OptimizeOutcome, PictureInfo, Recipe, ImageStationSettings, Unchan
 
 const UNCHANGED: Record<Exclude<UnchangedReason, "unsupported">, string> = {
 	"already-small": "Already as small as it gets with these choices.",
-	animation: "This one moves. Only a moving GIF can get smaller, by becoming a WebP, so it was left alone.",
+	animation: "This one moves, and with these choices it could not get smaller and keep moving.",
 	drawing: 'Drawings (SVG) are left as they are. Turn on "Convert drawings too" to change them.',
 	editable:
 		"This drawing can still be opened in the app that made it, so it was left alone. " +
 		'Picking a file type with "Convert drawings too" makes it a plain picture.',
 };
 
-function explain(reason: UnchangedReason, { type }: Recipe): string {
+function explain(reason: UnchangedReason, { type, detail }: Recipe): string {
 	if (reason !== "unsupported") return UNCHANGED[reason];
+	if (type === "svg") return "This one has too much going on for a drawing. Logos, icons and diagrams work best.";
+	if (detail === "size") return "It cannot get that small and still be worth looking at. Allow a bigger file.";
 	return type === "keep"
 		? "This one cannot get smaller without becoming another file type. Pick a different file type."
 		: "Not every pixel of this one can be kept. Pick a different detail.";

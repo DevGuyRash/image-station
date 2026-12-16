@@ -97,7 +97,7 @@ export interface EngineCallOptions {
 export interface PictureEngine {
 	inspect(bytes: ArrayBuffer, name: string, options?: EngineCallOptions): Promise<PictureInfo>;
 	optimize(bytes: ArrayBuffer, name: string, recipe: Recipe, options?: EngineCallOptions): Promise<OptimizeOutcome>;
-	/** A picture any Obsidian version can display, no larger than maxEdge. For HEIC and TIFF, which it cannot show. */
+	/** A picture any Obsidian version can display, no larger than maxEdge. For types it cannot show, such as HEIC, TIFF and JPEG XL. */
 	preview(bytes: ArrayBuffer, name: string, maxEdge: number, options?: EngineCallOptions): Promise<Blob>;
 	/** Pixels from the editor canvas, as small as that quality allows. A null quality keeps every pixel. */
 	encode(
