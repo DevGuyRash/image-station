@@ -95,7 +95,7 @@ export class OptimizeTab extends Component {
 		this.recipe = bench.createDiv({ cls: "ims-recipe" });
 		this.scope = this.recipe.createDiv({ cls: "ims-scope" });
 		this.choices = this.recipe.createDiv({ cls: "ims-recipe-choices" });
-		this.actions = bench.createDiv({ cls: "ims-run" });
+		this.actions = root.createDiv({ cls: "ims-run" });
 
 		this.registerEvent(station.on("queue", () => this.renderQueue()));
 		this.registerEvent(station.on("progress", () => this.renderProgress()));

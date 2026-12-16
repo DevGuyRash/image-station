@@ -1,6 +1,6 @@
 {
 	"name": "image-station",
-	"version": "0.4.0",
+	"version": "0.4.1",
 	"description": "Shrink, convert, resize, edit and organize the pictures in an Obsidian vault.",
 	"type": "module",
 	"private": true,
@@ -15,8 +15,8 @@
 		"dev": "node esbuild.config.mjs",
 		"typecheck": "tsc --noEmit",
 		"lint": "eslint .",
-		"lint:obsidian": "eslint --config eslint.obsidian.config.mjs src && pnpm run lint:scanner-css && pnpm run lint:review-css",
-		"lint:scanner-css": "stylelint styles.css --config stylelint.obsidian-scanner.json",
+		"lint:obsidian": "eslint --config eslint.obsidian.config.mjs --suppressions-location eslint.obsidian.accepted.json src && pnpm run lint:scanner-css && pnpm run lint:review-css",
+		"lint:scanner-css": "stylelint styles.css --config stylelint.obsidian-scanner.json --max-warnings 0",
 		"lint:review-css": "node scripts/check-review-css.mjs",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",

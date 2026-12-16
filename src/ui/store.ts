@@ -1,4 +1,4 @@
-import { debounce, Events, type TFile } from "obsidian";
+import { debounce, Events, TFile } from "obsidian";
 import type { IncomingPicture, Job, JobItem, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { tidy } from "../recipe";
@@ -45,14 +45,14 @@ export class StationStore extends Events {
 		const refresh = debounce(() => this.trigger("queue"), 100, true);
 		plugin.registerEvent(
 			vault.on("rename", (file) => {
-				if (!this.items && this.files.includes(file as TFile)) refresh();
+				if (file instanceof TFile && !this.items && this.files.includes(file)) refresh();
 			}),
 		);
 		plugin.registerEvent(
 			vault.on("delete", (file) => {
-				if (this.items || !this.files.includes(file as TFile)) return;
+				if (!(file instanceof TFile) || this.items || !this.files.includes(file)) return;
 				this.files = this.files.filter((listed) => listed !== file);
-				this.own.delete(file as TFile);
+				this.own.delete(file);
 				refresh();
 			}),
 		);

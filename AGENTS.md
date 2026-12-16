@@ -7,6 +7,12 @@ An Obsidian plugin that shrinks, converts, resizes, edits and organizes pictures
 - A picture can be someone's only copy. Nothing is replaced or removed before its original is stored, and no link is left broken, even when a run is cancelled or Obsidian closes midway. Media folders are often symlinks outside git.
 - Say things to people in plain words: "picture", not "asset"; what happened and what to do next.
 - The directory scanner rejects `innerHTML`, inline styles, `!important` and `:has()`. Use `createEl`, classes and `setCssProps`. No network use except downloads the person asks for.
+- The directory shows every scanner warning on the plugin's public page, so `pnpm run lint:obsidian` fails on each one. Change the code until it passes. Where the advice would harm someone's files, keep the code and accept the finding as `RELEASING.md` describes. Ways around the ones met so far:
+    - `file as TFile`: check `file instanceof TFile`.
+    - `clip-path`: hide what spills over with `overflow: hidden`. `.ims-stage-layer` shows how to cut a picture without moving it.
+    - `display: contents`: give the element the parent it needs, as `.ims-run` has.
+    - `break-inside`, `break-before`: `page-break-inside`, `page-break-before`. Browsers treat them as the same.
+- Themes and phones restyle everything called `setting-item`, down to cutting off its corners. Rows inside a card of ours use `row()` in `src/ui/recipe-panel.ts`, which drops that name, so there is nothing to undo.
 - `isDesktopOnly` is false: no Node or Electron modules in `src`.
 
 ## Commands

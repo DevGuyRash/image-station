@@ -19,14 +19,20 @@ Passing workflows, a published release and acceptance into Obsidian's directory 
 - Immutable releases are on, and the repository variable `OBSIDIAN_IMMUTABLE_RELEASES_CONFIRMED` is `true`.
 - The owner signs in at community.obsidian.md, accepts its terms and submits the repository. Obsidian then picks up later releases by itself.
 
-## Known scanner warnings
+## What the directory reports
 
-| Warning                                                    | Why it stays                                                                                                                                                                                                                    |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sentence-case` for "Image Station"                        | It is the plugin's name.                                                                                                                                                                                                        |
-| `prefer-file-manager-trash-file` in `src/vault/history.ts` | The original is stored and verified first, and undo needs the file to be gone when the call returns. `trashFile` can return on Linux while the file is still there. When originals are turned off, deleting does use the trash. |
-| `css-clip-path`                                            | The before and after comparison clips a rectangle with `inset()`, which every supported version draws.                                                                                                                          |
-| `multicolumn` for `break-inside` and `break-before`        | They only keep a picture and its caption together when a note is printed.                                                                                                                                                       |
+`pnpm run lint:obsidian` runs the scanner's public rules and fails on every warning, also on GitHub. The directory's own scan can still find more, because some of its rules are not public. When it does, fix the cause, and add a check here if the finding could come back.
+
+One warning is accepted. `eslint.obsidian.accepted.json` counts it, so a second one in the same file fails, and so does an entry that is no longer needed.
+
+| Warning                                                    | Why it stays                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefer-file-manager-trash-file` in `src/vault/history.ts` | It removes what is left of a picture after its original was stored and verified. The trash would fill up with second copies, and it does not take files from a media folder on another disk. `trashFile` can also return on Linux while the file is still there, and undo needs it gone. When originals are turned off, deleting does use the trash. |
+
+Two recommendations describe what the plugin is for. They are not warnings, and nothing needs fixing:
+
+- **Vault Enumeration**: it lists files to find pictures and the notes that link to them.
+- **Clipboard Access**: it copies pictures when someone asks for that.
 
 ## Codecs
 
