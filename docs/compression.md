@@ -8,22 +8,30 @@ The worker looks at eight-by-eight squares. It checks lightness, contrast and th
 
 Any change to transparency fails the check. A score of 1 requires equal displayed red, green, blue and alpha samples. The browser decides what people see, including colour management and rounding on soft edges. Hidden colour in fully transparent areas can disappear. The check cannot promise that two pictures will look identical at every zoom.
 
-| Detail   | Minimum score | WebP qualities | JPEG qualities | AVIF qualities |
-| -------- | ------------: | -------------: | -------------: | -------------: |
-| Highest  |         0.985 |             96 |             97 |             88 |
-| Balanced |         0.955 |         84, 91 |         88, 94 |         68, 82 |
-| Smallest |         0.890 |         70, 80 |         68, 82 |         52, 62 |
+The same pass also measures how much detail changes at two scales. It separates the variation inside each two-by-two cell from the larger shapes that remain when those four pixels are averaged. A stripe still visible after averaging costs more than the same amount of alternating pixel noise. The check gives more weight to errors on smooth or dim surfaces and less to colour hidden by transparency. It combines the root mean square error with a fourth-power average that gives extra weight to the worst areas.
 
-If the first result looks too different the worker moves up through the higher qualities. A chosen type can fall back to its highest quality when none passes. A quality number skips the threshold. A byte limit includes camera information. The search checks the lowest quality first, then searches between the qualities that fit and those that do not. It compares decoded still pictures that fit and prefers the highest fitting quality for an animation. It reduces dimensions only after missing the budget, starting again from the original each time. Encoders can have irregular size steps, so this search can miss a better setting. An impossible limit leaves the original alone.
+## How the worker finds a quality
+
+For a large still picture, the worker copies up to sixteen patches of 32 × 32 pixels from a grid across the picture. They keep their original resolution. Shrinking the whole picture for this test would erase fine print and texture before the test even began. The worker encodes and reopens the sample, then halves the remaining range of qualities according to the measured error. It stops when the range is at most two quality points wide for JPEG and WebP, or six for the slower AVIF encoder.
+
+| Detail   | Minimum local score | Sample error budget | WebP floor | WebP floor on coloured edges | JPEG floor | AVIF floor |
+| -------- | ------------------: | ------------------: | ---------: | ---------------------------: | ---------: | ---------: |
+| Highest  |               0.985 |               0.120 |         90 |                           96 |         88 |         76 |
+| Balanced |               0.955 |               0.190 |         72 |                           78 |         72 |         52 |
+| Smallest |               0.890 |               0.270 |         38 |                           56 |         40 |         28 |
+
+The floors protect detail that an easy sample might miss. AVIF gets a 20% allowance on samples because the patch joins introduce extra edges. For every type, the full picture must pass the original local check and stay within 12% of the table's error budget. A failure sends the worker back up the quality range. At Balanced and Smallest, easy WebP samples get a check at the floor itself. When WebP is the only choice the worker can also try a lower setting on the whole picture. A forced conversion can still fall back to the best quality of the requested type. Settings do not guarantee a particular score from an outside judge.
+
+A quality number skips the threshold. A byte limit includes camera information. The search checks the lowest quality first, then searches between the qualities that fit and those that do not. It compares decoded still pictures that fit and prefers the highest fitting quality for an animation. It reduces dimensions only after missing the budget, starting again from the original each time. Encoders can have irregular size steps, so this search can miss a better setting. An impossible limit leaves the original alone.
 
 ## What the worker tries
 
-- **WebP** is the first lossy option for Best for each. On artwork it also competes with a lossless version. Flat areas show up as matching neighbours in a sample across the picture. A large JPEG can have plenty of matching neighbours even when its fine noise is expensive to store exactly, so normal effort skips that lossless trial on JPEG at the three visual levels.
-- **AVIF** competes on smaller photographs on desktop. It can take longer than WebP, especially on a phone. Best for each skips it when camera details must stay. Choosing AVIF directly removes the small-picture limit.
+- **WebP** is the usual starting point for Best for each. An exact version competes on flat pictures with up to 256 colours. A count of matching neighbours and abrupt changes in colour helps distinguish these pictures from photographs.
+- **AVIF** gets the first try on desktop for graphics with sharp colour changes on a dark background, where increasing WebP quality can leave colour bleeding around lettering. At Highest the worker also tries keeping colour at full resolution on graphics with many coloured edges. It skips that treatment for JPEG sources. Best for each also tries AVIF on small photographs when WebP does not find a winner. It skips AVIF when camera details must stay.
 - **JPEG** can use shorter codes for common patterns without changing a single coefficient. Every pixel counts the symbols, assigns new Huffman codes, copies the original amplitude bits and checks the decoded result. This works on single-scan baseline grayscale and three-component files without restart intervals. Progressive scans and pictures carrying another picture are left out of this repacking step. Only a specific request to make a JPEG can flatten transparency against the chosen background.
 - **PNG** and the editor share an encoder. It tries exact palettes with one, two, four or eight bits per entry. For direct colour it drops unused channels and tests PNG row predictors before compressing with zlib-rs. A requested PNG can also use a smaller set of colours. The worker splits the most varied colour group repeatedly and checks the finished palette against a floor of 0.977 or the requested level, whichever is higher. It skips this approximation for tagged pictures and soft transparency. Every pixel can refilter a non-interlaced 16-bit PNG directly, including the low bytes the display cannot show. The original colour and orientation information stays with those samples.
-- **Thorough** keeps the normal winner while trying more candidates. Depending on the type these include slower WebP or AVIF settings, extra PNG filter and compression trials, and JPEG on opaque pictures. Some choices already use the same search at both efforts.
-- **Resizing** uses a Lanczos filter with three lobes. It mixes light in linear colour space and weights it by opacity so hidden colours cannot bleed through a soft edge. Seven rows hold the intermediate sums even for a large reduction.
+- **Take more time** keeps the normal winner. It narrows the range between a full-picture trial that failed the visual check and one that passed or was already too large. If nothing failed it searches down towards the floor. It tries up to three more full files per type, two for AVIF. It can also compare more types, test smaller PNG palettes and try more PNG filters. It keeps the encoder speed fixed during the quality search so each comparison uses the same scale.
+- **Resizing** uses a Lanczos filter with three lobes. It mixes light in linear colour space and weights it by opacity so hidden colours cannot bleed through a soft edge. Seven rows hold the intermediate sums. For enlargement, such as making a 256-pixel icon from a small drawing, it buffers the input rows. For reductions it buffers the output rows.
 - **Animations** use the browser's fully composited GIF, WebP or animated PNG frames. WebP and animated PNG can store just the changed rectangle. Sparse opaque changes can leave transparent holes over unchanged pixels. A fade or erasure replaces the rectangle. Each frame retains its delay, even if nothing changes. GIF has only one transparent colour and measures delays in hundredths of a second. The worker declines conversions whose timing or play count cannot be represented. It also skips unsupported decoders, high precision, tagged colour or rotated animations, animated AVIF and HEIC, and sequences over 500 frames or the cumulative pixel limit.
 - **Drawings** keep their editable source unless conversion is explicitly requested. Raster-to-SVG calls the tracing engine and leaves a picture alone if it has no useful tracing.
 
@@ -31,27 +39,37 @@ Camera details normally come out. Where possible a picture with no smaller winne
 
 ## Measurements
 
-The comparison used 26 local pictures, ten recipes and 260 calls to the public engine in real Obsidian 1.13.4 on Linux with installer 1.5.8 and Chromium 120. All 260 calls returned without errors. The earlier column uses the saved 0.2.0 run on the same files. Both runs used normal effort. The measurements precede the separate checks of animated byte limits and a grayscale profile fallback.
+The same 26 local pictures went through ten recipes in real Obsidian 1.13.4 on Linux using installer 1.5.8 and Chromium 120. Each row reads **0.2.0 → first 0.3.0 pass → quality search**. The first two are saved runs. All three used normal effort.
 
-Each pair reads **0.2.0 → 0.3.0 worker**. Total is the percentage of all input bytes left. Typical is the geometric mean of each file's output-to-input ratio, counting unchanged files at their original size. Higher SSIMULACRA2 scores are better. The judge scores changed still pictures only, ignores colour profiles and skips all four inputs labelled as animations. The JPEG quality column is omitted because flattening transparency makes that comparison misleading. Seconds are the sum of the engine call times in one run per version on a shared computer.
+Total is the percentage of all input bytes left. Typical is the geometric mean of each file's output-to-input ratio. Both count unchanged files at their original size. The last column sums elapsed times for the public engine calls on the 22 still-picture cases. The four files labelled as animations count towards bytes only.
 
-| Choice            |       Total % |     Typical % |  Mean score | Lowest score |     Seconds |
-| ----------------- | ------------: | ------------: | ----------: | -----------: | ----------: |
-| Best, Highest     |   62.6 → 57.2 |   45.2 → 46.2 | 86.4 → 90.8 |  50.4 → 79.8 | 20.5 → 21.9 |
-| Best, Balanced    |   51.3 → 45.0 |   29.0 → 28.3 | 77.4 → 79.5 |  50.4 → 63.1 | 18.6 → 23.5 |
-| Best, Smallest    |   39.9 → 28.5 |   18.0 → 19.2 | 50.2 → 69.6 | −52.1 → 53.9 | 16.8 → 19.7 |
-| Best, Every pixel |   82.3 → 75.6 |   77.6 → 74.5 | 97.5 → 97.5 |  87.3 → 87.3 | 17.4 → 20.1 |
-| Keep, Balanced    |   88.0 → 83.8 |   68.2 → 76.6 | 83.7 → 93.5 |  41.6 → 76.6 |   3.3 → 7.2 |
-| Keep, Every pixel |   98.8 → 97.1 |   98.3 → 96.0 |  100 → 99.3 |   100 → 91.8 |   1.6 → 2.9 |
-| WebP, Balanced    |   52.2 → 45.4 |   29.6 → 28.4 | 77.5 → 77.5 |  63.1 → 63.1 | 17.7 → 31.9 |
-| JPEG, Balanced    |   63.9 → 63.9 |   46.0 → 46.0 |           — |            — |   2.4 → 2.1 |
-| AVIF, Balanced    |   56.1 → 56.2 |   36.2 → 36.5 | 81.0 → 81.2 |  71.3 → 71.3 | 13.6 → 13.9 |
-| PNG, Balanced     | 250.9 → 217.3 | 138.5 → 144.5 | 83.1 → 92.2 |  41.6 → 83.3 |   6.3 → 9.4 |
+| Choice            |                  Total % |                Typical % |         Still seconds |
+| ----------------- | -----------------------: | -----------------------: | --------------------: |
+| Best, Highest     |    62.58 → 57.20 → 56.80 |    45.17 → 46.22 → 45.02 | 18.10 → 10.11 → 12.87 |
+| Best, Balanced    |    51.29 → 44.96 → 44.54 |    28.96 → 28.34 → 26.70 |  16.78 → 9.88 → 10.67 |
+| Best, Smallest    |    39.94 → 28.47 → 28.21 |    18.04 → 19.16 → 18.03 |   15.02 → 9.37 → 9.24 |
+| Best, Every pixel |    82.27 → 75.56 → 75.56 |    77.61 → 74.45 → 74.45 | 15.47 → 13.22 → 14.89 |
+| Keep, Balanced    |    88.00 → 83.81 → 80.57 |    68.20 → 76.57 → 72.11 |    3.19 → 3.10 → 4.48 |
+| Keep, Every pixel |    98.82 → 97.10 → 97.10 |    98.29 → 96.05 → 96.05 |    1.57 → 2.68 → 3.34 |
+| WebP, Balanced    |    52.16 → 45.45 → 42.12 |    29.60 → 28.40 → 24.84 |  15.70 → 9.46 → 11.22 |
+| JPEG, Balanced    |    63.93 → 63.93 → 58.55 |    46.04 → 46.04 → 38.68 |    2.33 → 1.97 → 4.28 |
+| AVIF, Balanced    |    56.10 → 56.18 → 55.26 |    36.19 → 36.52 → 34.75 | 12.76 → 13.52 → 26.22 |
+| PNG, Balanced     | 250.87 → 217.28 → 217.28 | 138.47 → 144.48 → 144.48 |    6.27 → 9.17 → 7.84 |
 
-The largest savings came from animations. Across the 22 remaining pictures, Best for each used 3.4% more bytes than before at Highest, 1.4% more at Balanced and 18.7% more at Smallest. Avoiding poor palettes improved the worst scores. No matched Best for each still score dropped by more than 0.1 point. The lowest Keep, Every pixel score came from a tagged screenshot that matched exactly in the browser's Display P3 comparison. Files with different tags can have different raw samples.
+The outside judge, SSIMULACRA2, scores changed still pictures only. It takes the lower score on black and white backgrounds and ignores colour profiles. Higher scores mean closer matches. Spread is the population standard deviation. Files that only lost camera information can score 100. Different sets of files can pass the savings test in different runs.
 
-The 22 still pictures took 10.1, 9.9 and 9.4 seconds at Highest, Balanced and Smallest, compared with 18.1, 16.8 and 15.0 seconds before. Processing a screen recording that previously went untouched added substantial work. Timings vary with machine load. In a separate check, decoding all three GIFs and their Every pixel WebP results with Pillow gave identical RGBA samples, delays and looping across 323 frames.
+| Choice         |            Mean score |              Spread |           Lowest score |
+| -------------- | --------------------: | ------------------: | ---------------------: |
+| Best, Highest  | 86.44 → 90.77 → 89.59 | 12.86 → 7.34 → 7.24 |  50.37 → 79.83 → 80.74 |
+| Best, Balanced | 77.36 → 79.54 → 77.74 | 10.07 → 8.01 → 5.65 |  50.37 → 63.15 → 70.57 |
+| Best, Smallest | 50.24 → 69.55 → 66.99 | 38.50 → 7.26 → 4.69 | -52.07 → 53.92 → 55.19 |
 
-Thorough reduced four lossless PNGs by a further 4–15% and took 3.4–5.6 times as long as Normal. On a plot and a rendered picture it produced 298,568 and 272,657 bytes. ZopfliPNG with one iteration compressed the normal outputs to 290,991 and 264,752 bytes. A WebAssembly trial of Zopfli took 2.4–13.5 seconds per picture for the four cases. Its extra cost kept it out of the plugin.
+All three levels reduced both size measures against both previous runs. Smallest's typical size was only 0.01 percentage point below 0.2.0. That small difference may disappear on another set of pictures. The lowest scores rose, while mean scores fell compared with the first pass. For example, the dark viewer screenshot went from 123,522 bytes and 63.15 points to 210,448 bytes and 81.28 points at Balanced. A map that had previously lost only its camera information went from 100 to 77.28 points.
 
-A resizing check compared three generated patterns with ImageMagick using linear RGB and Lanczos. The reductions were 320 × 240 to 160 × 120, 997 × 521 to 193 × 101, and 4096 × 240 to 64 × 4. All RGB samples matched. These patterns test fine lines and varying frequencies. They do not establish a ranking across photographs or other filters.
+To check how close the search came to the smallest acceptable file, a separate Obsidian run tried every lossy WebP quality from the applicable Balanced floor through 99 for six pictures. It compared 150 numbered outputs using the full-picture check. Normal matched the smallest passing result for four pictures. The other two were 2.5% and 3.5% larger. Take more time matched all six. This measures the search against the worker's own criteria. It does not measure visual quality independently or establish the optimum for other formats.
+
+The PNG writer now computes the checksum a byte at a time with a lookup table, writing the chunk into one buffer. In seven alternating Node trials the median time to build a 1 MiB IDAT chunk fell from 44.0 to 2.9 ms. At 4 MiB it fell from 181.0 to 9.9 ms. These are chunk timings, not complete PNG encodes.
+
+The times in the table come from separate runs and vary with machine load. Two additional Obsidian sessions compared the first pass and the new engine side by side on the 22 still pictures. Each session alternated which engine ran first for each picture and recipe. The second session reversed that order. All 440 pairs matched the output sizes from their respective separate runs.
+
+At Normal effort, the three Best detail levels together took 33.92 → 25.96 seconds and 29.08 → 22.06 seconds, averaging 23.8% less time. Across all ten recipes the runs took 94.35 → 96.68 seconds and 81.45 → 80.94 seconds, averaging 1.0% more time. The overall difference changed sign between runs. Choosing AVIF explicitly was consistently slower, averaging 13.90 → 22.27 seconds for 22 pictures, because the search tries more encodes.

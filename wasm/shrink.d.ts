@@ -1,4 +1,6 @@
 
+export function assess(a: Uint8Array | number[], b: Uint8Array | number[], w: number, h: number): Float64Array;
+
 export function palette(src: Uint8Array | number[], w: number, h: number, gif: boolean, limit: number, hard: boolean): Uint8Array | undefined;
 
 export function refilter(data: Uint8Array | number[], w: number, h: number, bpp: number, hard: boolean): Uint8Array | undefined;
@@ -10,8 +12,6 @@ export function resize(src: Uint8Array | number[], w: number, h: number, dw: num
 export function rgba(src: Uint8Array | number[], w: number, h: number, hard: boolean): Uint8Array | undefined;
 
 export function scanlines(src: Uint8Array | number[], w: number, h: number, hard: boolean): Uint8Array | undefined;
-
-export function similarity(a: Uint8Array | number[], b: Uint8Array | number[], w: number, h: number): number;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 

@@ -2,7 +2,7 @@ import { cameraDetails } from "./tiff";
 import { openSVG, shrinkSVG, svgHasDetails } from "./svg";
 import { decode, encode, rendered, scale, matte } from "./codecs";
 import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } from "./container";
-import { similarity, transparent, hasFlatAreas } from "./quality";
+import { similarity, transparent, classify, fewColours, patches, assess } from "./quality";
 import { animation, stillGif } from "./animation";
 import { OUTPUT_FORMATS, targetType } from "../recipe";
 import { deepPNG, encodePNG, loadShrink } from "./shrink";
@@ -53,24 +53,20 @@ function unchanged(before: PictureInfo, reason: UnchangedReason): OptimizeOutcom
 function saves(original: number, output: number, r: Recipe) {
 	return output < original && (original - output) * 100 >= original * r.minSavingPercent;
 }
-/** Qualities to try in turn, and how alike the result has to look. Nothing lossy can keep every pixel. */
+type Lossy = Exclude<StillFormat, "png">;
+type Level = Exclude<Detail, "number" | "size">;
+// The local score protects isolated marks. The distance sets the overall
+// error budget. Floors limit how far a very easy sample can lower quality.
 const profiles: Record<
-	Exclude<Detail, "number" | "size">,
-	{ webp: number[]; jpeg: number[]; avif: number[]; min: number }
+	Level,
+	{ min: number; budget: number; animation: number; floor: Record<Lossy | "edges", number> }
 > = {
-	"every-pixel": { webp: [], jpeg: [], avif: [], min: 1 },
-	highest: { webp: [96], jpeg: [97], avif: [88], min: 0.985 },
-	balanced: { webp: [84, 91], jpeg: [88, 94], avif: [68, 82], min: 0.955 },
-	smallest: { webp: [70, 80], jpeg: [68, 82], avif: [52, 62], min: 0.89 },
+	"every-pixel": { min: 1, budget: 0, animation: 100, floor: { webp: 100, edges: 100, jpeg: 100, avif: 100 } },
+	highest: { min: 0.985, budget: 0.12, animation: 96, floor: { webp: 90, edges: 96, jpeg: 88, avif: 76 } },
+	balanced: { min: 0.955, budget: 0.19, animation: 84, floor: { webp: 72, edges: 78, jpeg: 72, avif: 52 } },
+	smallest: { min: 0.89, budget: 0.27, animation: 70, floor: { webp: 38, edges: 56, jpeg: 40, avif: 28 } },
 };
-/**
- * Less detail never takes more bytes than more detail would: once its own qualities fail, it goes on with those of the
- * next one up.
- */
-function ladder(detail: keyof typeof profiles, kind: "webp" | "jpeg" | "avif"): number[] {
-	const upward = ["smallest", "balanced", "highest", "every-pixel"] as const;
-	return upward.slice(upward.indexOf(detail)).flatMap((each) => profiles[each][kind]);
-}
+
 /** Camera details go even when nothing else about the picture can be improved. */
 async function optimize(
 	bytes: Bytes,
@@ -208,7 +204,7 @@ async function shrink(
 	}
 	if (before.animated) {
 		const level = r.detail === "number" ? null : profiles[r.detail];
-		let out = await animation(bytes, h, r, level?.webp[0] ?? r.quality, level?.min ?? 0, mobile);
+		let out = await animation(bytes, h, r, level?.animation ?? r.quality, level?.min ?? 0, mobile);
 		if (out) {
 			const made = header(out);
 			if (r.keepMetadata && (made.kind === "webp" || made.kind === "png")) {
@@ -276,21 +272,36 @@ async function shrink(
 	let best: OptimizeOutcome | undefined;
 	let limit = become ? Infinity : bytes.length;
 	let hard = false;
-	/** Only try a higher quality when the smaller file failed the visual check. */
+	const level = r.detail === "number" ? null : profiles[r.detail];
+	const { flat, graphics, dark } = classify(pixels);
+	const allowAvif = !(r.keepMetadata && before.hasMetadata);
+	const fullChroma = graphics && r.detail === "highest" && h.kind !== "jpeg";
+	const preferAvif = smart && !mobile && allowAvif && graphics && !exact && h.kind !== "jpeg" && (dark || fullChroma);
+	const jpegInput = alpha && target === "jpeg" ? matte(pixels, r.matte) : pixels;
+	const inputFor = (kind: StillFormat) => (kind === "jpeg" ? jpegInput : pixels);
+	// Only a visual miss calls for an increase. A candidate too large to
+	// win can still supply an upper bound for a finer search.
 	async function consider(
 		kind: StillFormat,
 		q: number,
-		{ min, lossless = false, palette = false }: { min: number; lossless?: boolean; palette?: boolean },
-	): Promise<boolean> {
-		const input = kind === "jpeg" && alpha ? matte(pixels, r.matte) : pixels;
-		let out = palette ? await encodePNG(input, 256, hard) : await encode(input, kind, q, lossless, hard);
-		if (!out) return false;
+		{ min, lossless = false, palette = 0 }: { min: number; lossless?: boolean; palette?: number },
+	): Promise<"large" | "miss" | "won"> {
+		const input = inputFor(kind);
+		// Keep the lossy encoder fixed while searching. Its quality numbers
+		// need not mean the same thing at a different speed setting.
+		const slow = hard && (lossless || kind === "png" || r.detail === "number");
+		let out = palette
+			? await encodePNG(input, palette, hard)
+			: await encode(input, kind, q, lossless, slow, fullChroma);
+		if (!out) return "large";
 		if (r.keepMetadata) out = metadata(out, kind, h, input.width, input.height, kind !== "jpeg" && alpha);
-		if (out.length >= limit || (!become && !saves(bytes.length, out.length, r))) return false;
+		if (out.length >= limit || (!become && !saves(bytes.length, out.length, r))) return "large";
 		const made = header(out);
 		const decoded = await decode(out, made, mobile, input.colorSpace);
-		const score = await similarity(input, decoded);
-		if (score < min || (palette && score < 0.977)) return true;
+		const { score, distance } = await assess(input, decoded);
+		if (score < min || (palette && score < 0.977)) return "miss";
+		// Allow for variation between the sampled patches and the full scene.
+		if (level && min > 0 && distance > level.budget * 1.12) return "miss";
 		limit = out.length;
 		best = changed(
 			out,
@@ -303,9 +314,9 @@ async function shrink(
 					? ", every pixel kept"
 					: ""),
 		);
-		return false;
+		return "won";
 	}
-	if (r.detail === "number") {
+	if (!level) {
 		if (target) {
 			await consider(target, r.quality, { min: 0 });
 			if (r.effort === "thorough") {
@@ -315,10 +326,105 @@ async function shrink(
 		}
 		return best ?? unchanged(before, "already-small");
 	}
+	const { min, budget, floor } = level;
+	const brackets = new Map<Lossy, { low: number; high: number }>();
+	async function searchQuality(kind: Lossy) {
+		if (exact) return;
+		// Chromium uses lossless WebP at 100. That is a separate candidate.
+		const ceiling = kind === "webp" ? 99 : 100;
+		const minimum = floor[kind === "webp" && graphics ? "edges" : kind];
+		const bracket = brackets.get(kind);
+		if (bracket) {
+			// Spend more full encodes only inside the interval left by normal.
+			// A losing file still tells us to try fewer bytes.
+			let { low, high } = bracket;
+			const tries = kind === "avif" ? 2 : 3;
+			for (let i = 0; i < tries && low < high; i++) {
+				const q = (low + high) >> 1;
+				if ((await consider(kind, q, { min })) === "miss") low = q + 1;
+				else high = q;
+			}
+			return;
+		}
+		const step = kind === "avif" ? 6 : 2;
+		const sample = patches(inputFor(kind));
+		let low = minimum,
+			high = ceiling;
+		// AVIF probes include extra boundaries between unrelated patches.
+		// Allow for these here but always judge the complete frame normally.
+		const probeBudget = kind === "avif" ? budget * 1.2 : budget;
+		// At the softer levels, check the floor itself on easy WebP
+		// samples. Highest keeps the more conservative end of the interval.
+		const checkFloor = kind === "webp" && r.detail !== "highest";
+		while (high - low > step || (checkFloor && low === minimum && high > low)) {
+			const q = (low + high) >> 1;
+			const probe = await encode(sample, kind, q, false, false, fullChroma);
+			const decoded = await decode(probe, header(probe), mobile, sample.colorSpace);
+			if ((await assess(sample, decoded)).distance <= probeBudget) high = q;
+			else low = q + 1;
+		}
+		// Only real failures on the whole picture can rule out lower settings.
+		let q = high;
+		low = minimum;
+		for (let attempt = 0; ; attempt++) {
+			const result = await consider(kind, q, { min });
+			if (result !== "miss") {
+				// When WebP is the only choice, use one full trial to check the
+				// margin left by the patch estimate, especially on colour edges.
+				if (result === "won" && kind === "webp" && !smart && q > low) {
+					const next = graphics ? low + Math.floor((q - low) / 4) : Math.max(low, q - 3);
+					if ((await consider(kind, next, { min })) === "miss") low = next + 1;
+					else q = next;
+				}
+				brackets.set(kind, { low, high: q });
+				return;
+			}
+			if (q === ceiling || (hard && attempt >= 1)) return;
+			low = q + 1;
+			const increment = Math.ceil((ceiling - q) / (kind === "avif" ? 4 : 2));
+			q = checkFloor && q === minimum ? q + 1 : Math.min(ceiling, q + Math.max(step, increment));
+		}
+	}
+	const only = target ?? h.kind;
+	const can = (kind: StillFormat) => smart || only === kind;
+	const lossless = exact || (can("webp") && flat && fewColours(pixels));
+
+	async function search() {
+		if (!h.profile && can("png") && !exact && (!smart || (hard && flat && !best))) {
+			const result = await consider("png", 100, { min, palette: 256 });
+			if (hard && result === "won" && best?.status === "optimized" && best.similarity !== 1) {
+				for (const palette of [128, 64, 32, 16])
+					if ((await consider("png", 100, { min, palette })) === "miss") break;
+			}
+		}
+
+		if (can("webp") && lossless) await consider("webp", 100, { min, lossless: true });
+		// WebP can spend many extra bytes without correcting colour bleed
+		// around bright marks on a dark background.
+		if (preferAvif && !hard) await searchQuality("avif");
+		if (can("webp") && (!preferAvif || !best || hard)) await searchQuality("webp");
+		// JPEG has no transparency and little room for camera details, so it only takes part where it loses neither.
+		const suitsJpeg =
+			!alpha && !(r.keepMetadata && ((h.exif?.length ?? 0) > 65527 || (h.xmp?.length ?? 0) > 65504));
+		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || suitsJpeg)) await searchQuality("jpeg");
+		if (
+			can("avif") &&
+			(target === "avif" || allowAvif) &&
+			(!smart || hard || (!best && !mobile && !flat && pixels.width * pixels.height <= 500000))
+		)
+			await searchQuality("avif");
+		if (!best && can("webp") && !lossless && h.kind !== "jpeg")
+			await consider("webp", 100, { min, lossless: true });
+		if (can("png") && (!smart || (hard && exact) || (!best && h.kind !== "jpeg" && (!exact || flat))))
+			await consider("png", 100, { min });
+		// It has to become this type, so the best this type can do is taken even if the check would want more.
+		if (target && become && !best && !exact) await consider(target, 100, { min: 0 });
+	}
+	await search();
 	if (h.kind === "jpeg" && !h.extra && !become && pixels === source && (exact || r.effort === "thorough")) {
 		const base = r.keepMetadata ? bytes : withoutDetails(bytes, h);
 		const out = base && ((await loadShrink()).repack(base) as Bytes | undefined);
-		if (out && saves(bytes.length, out.length, r)) {
+		if (out && out.length < limit && saves(bytes.length, out.length, r)) {
 			const made = header(out),
 				checked = await decode(out, made, mobile);
 			if ((await similarity(source, checked)) === 1) {
@@ -327,43 +433,6 @@ async function shrink(
 			}
 		}
 	}
-	const detail = r.detail,
-		{ min } = profiles[detail];
-	async function climb(kind: "webp" | "jpeg" | "avif") {
-		// With other types to fall back on, only WebP is worth more than one try.
-		const qualities = ladder(detail, kind);
-		for (const [i, q] of qualities.entries()) {
-			if (smart && i && best && kind !== "webp") return;
-			if (!(await consider(kind, q, { min }))) return;
-		}
-	}
-	const only = target ?? h.kind;
-	const can = (kind: StillFormat) => smart || only === kind;
-	const flat = hasFlatAreas(pixels);
-	async function search() {
-		if (!h.profile && can("png") && !exact && (!smart || hard))
-			await consider("png", 100, { min, lossless: exact, palette: true });
-		if (can("webp") && (exact || (flat && (h.kind !== "jpeg" || hard))))
-			await consider("webp", 100, { min, lossless: true });
-		if (can("webp")) await climb("webp");
-		// JPEG has no transparency and little room for camera details, so it only takes part where it loses neither.
-		const suitsJpeg =
-			!alpha && !(r.keepMetadata && ((h.exif?.length ?? 0) > 65527 || (h.xmp?.length ?? 0) > 65504));
-		if ((!smart || hard) && can("jpeg") && (target === "jpeg" || suitsJpeg)) await climb("jpeg");
-		if (
-			can("avif") &&
-			(target === "avif" || !(r.keepMetadata && before.hasMetadata)) &&
-			(!smart || hard || (!mobile && !flat && pixels.width * pixels.height <= 500000))
-		)
-			await climb("avif");
-		if (!flat && !best && can("webp") && !exact && h.kind !== "jpeg")
-			await consider("webp", 100, { min, lossless: true });
-		if (can("png") && (!smart || hard || (!best && h.kind !== "jpeg" && (!exact || flat))))
-			await consider("png", 100, { min });
-		// It has to become this type, so the best this type can do is taken even if the check would want more.
-		if (target && become && !best && !exact) await consider(target, 100, { min: 0 });
-	}
-	await search();
 	if (r.effort === "thorough") {
 		hard = true;
 		await search();

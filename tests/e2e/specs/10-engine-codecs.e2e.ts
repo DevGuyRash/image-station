@@ -1026,3 +1026,53 @@ describe("Downsampling", () => {
 		]);
 	});
 });
+
+describe("Choosing a quality for the picture", () => {
+	it("uses fewer bytes than WebP 84 for simple shapes and keeps the checked winner when searching further", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(480, 320);
+			const ctx = canvas.getContext("2d")!;
+			ctx.fillStyle = "white";
+			ctx.fillRect(0, 0, 480, 320);
+			for (let x = 0; x < 480; x += 32) {
+				ctx.fillStyle = "rgb(" + (x % 220) + ",90,160)";
+				ctx.beginPath();
+				ctx.arc(x, 140, 66, 0, 2 * Math.PI);
+				ctx.fill();
+			}
+			const source = ctx.getImageData(0, 0, 480, 320);
+			const fixed = await engine.encode(source, "webp", 84);
+			const png = await (await canvas.convertToBlob()).arrayBuffer();
+			let previous = Infinity;
+			const rows = [];
+			for (const effort of ["normal", "thorough"] as const) {
+				const out = await engine.optimize(png.slice(0), "shapes.png", {
+					...recipe,
+					type: "webp",
+					detail: "balanced",
+					effort,
+				});
+				if (out.status !== "optimized") throw new Error(out.reason);
+				const bitmap = await createImageBitmap(new Blob([out.bytes]));
+				ctx.drawImage(bitmap, 0, 0);
+				const data = ctx.getImageData(0, 0, 480, 320).data;
+				let error = 0;
+				for (let i = 0; i < data.length; i++) error += Math.abs(data[i]! - source.data[i]!);
+				rows.push([
+					out.kind,
+					bitmap.width,
+					bitmap.height,
+					out.bytes.length < fixed.length,
+					out.bytes.length <= previous,
+					error / data.length < 3,
+				]);
+				previous = out.bytes.length;
+				bitmap.close();
+			}
+			return rows;
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual(Array(2).fill(["webp", 480, 320, true, true, true]));
+	});
+});
