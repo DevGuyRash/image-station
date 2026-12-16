@@ -1,5 +1,5 @@
 import type { PictureInfo, Recipe, OptimizeOutcome } from "../contracts";
-import { rasterSVG } from "./codecs";
+import { rasterSVG, scaledSize } from "./codecs";
 import { ascii, requireValid } from "./binary";
 import { hasDetails, header } from "./container";
 import { dimensions, type Bytes } from "./protocol";
@@ -56,6 +56,11 @@ export async function openSVG(bytes: Bytes, mobile: boolean) {
 		hasMetadata: svgHasDetails(text),
 	};
 	return { text, pixels, info };
+}
+/** A small drawing made again at a size where it is still sharp. Scaling up its pixels would blur it. */
+export async function enlargedSVG({ text, pixels }: Awaited<ReturnType<typeof openSVG>>, edge: number) {
+	const { width, height } = scaledSize(pixels, Math.min(edge, 2048), true);
+	return width > pixels.width ? rasterSVG(text, width, height) : pixels;
 }
 function unbase64(value: string) {
 	const binary = atob(value);

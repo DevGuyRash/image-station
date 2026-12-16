@@ -2,6 +2,7 @@ import { Menu, Notice, TFile, TFolder, type TAbstractFile } from "obsidian";
 import type { CopyFormat, OutputFormat, PictureLink, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { tidy } from "../recipe";
+import { copyPicture } from "./clipboard";
 import { openEditor } from "./editor/modal";
 import { countPictures } from "./format";
 import { SizePopover } from "./size-popover";
@@ -23,6 +24,20 @@ const COPIES: { format: CopyFormat; name: string }[] = [
 	{ format: "jxl", name: "JPEG XL" },
 ];
 const SECTION = "image-station";
+/** Pictures that fill a tab, or the screen after a click. Obsidian has no menu for these. */
+const ALONE = '.workspace-leaf-content[data-type="image"] .image-container img, .lightbox img';
+
+interface Option {
+	title: string;
+	action: () => void;
+}
+
+/** What is different in a window that shows one picture and stays open. */
+export interface Viewer {
+	edit(): void;
+	/** The picture was replaced by this one. */
+	changed(file: TFile): void;
+}
 
 /** Everything the station adds to right-click menus, in the file list, the library and inside notes. */
 export class PictureMenus {
@@ -43,7 +58,7 @@ export class PictureMenus {
 			"contextmenu",
 			(event) => {
 				this.pointed = this.plugin.display.findPicture(event.target);
-				this.onRenderedMenu(event);
+				if (!event.defaultPrevented) this.onRenderedMenu(event);
 			},
 			{ capture: true },
 		);
@@ -54,17 +69,41 @@ export class PictureMenus {
 	 * what surrounds it. This gives it the picture menu live preview has. A left click still zooms.
 	 */
 	private onRenderedMenu(event: MouseEvent): void {
+		const menu = new Menu();
+		const { workspace } = this.plugin.app;
 		const link = this.pointed;
-		if (!link || event.defaultPrevented || !link.element.closest(".markdown-rendered, .markdown-preview-view"))
-			return;
+		const alone = (event.target as Element).closest<HTMLImageElement>(ALONE);
+		if (alone) {
+			const file = this.fileIn(alone);
+			// The zoomed picture covers everything, so there is no room for what the other choices would open.
+			if (file && !alone.closest(".lightbox")) workspace.handleLinkContextMenu(menu, file.path, "");
+			else this.addCopyItem(menu, file ?? alone);
+		} else if (link?.element.closest(".markdown-rendered, .markdown-preview-view")) {
+			const { file, element, note } = link;
+			// Fires file-menu, which adds our items along with everyone else's.
+			if (file) workspace.handleLinkContextMenu(menu, file.path, note.path);
+			if (!file || !this.plugin.library.isPicture(file)) {
+				// From the web, or drawn by another plugin for a file of its own.
+				const image = element.instanceOf(HTMLImageElement) ? element : element.querySelector("img");
+				if (image?.naturalWidth) this.addCopyItem(menu, image);
+			}
+			if (!file) this.addSizeItem(menu, link);
+		} else return;
 		event.preventDefault();
 		event.stopPropagation();
-		const menu = new Menu();
-		const { file } = link;
-		// Fires file-menu, which adds our items along with everyone else's.
-		if (file) this.plugin.app.workspace.handleLinkContextMenu(menu, file.path, link.note.path);
-		else this.addSizeItem(menu, link);
 		menu.showAtMouseEvent(event);
+	}
+
+	/** The picture in the vault that an image on screen was loaded from. What follows the question mark is its age. */
+	private fileIn(image: HTMLImageElement): TFile | null {
+		const { library, app } = this.plugin;
+		const address = (url: string) => url.split("?")[0];
+		const shown = address(image.currentSrc);
+		return (
+			app.vault
+				.getFiles()
+				.find((file) => library.isPicture(file) && address(app.vault.getResourcePath(file)) === shown) ?? null
+		);
 	}
 
 	private onFileMenu(menu: Menu, file: TAbstractFile, source: string): void {
@@ -129,6 +168,16 @@ export class PictureMenus {
 		);
 	}
 
+	private addCopyItem(menu: Menu, from: TFile | HTMLImageElement): void {
+		menu.addItem((item) =>
+			item
+				.setSection(SECTION)
+				.setTitle("Copy picture")
+				.setIcon("clipboard-copy")
+				.onClick(() => void copyPicture(this.plugin, from)),
+		);
+	}
+
 	private addSizeItem(menu: Menu, link: PictureLink): void {
 		menu.addItem((item) =>
 			item
@@ -139,37 +188,50 @@ export class PictureMenus {
 		);
 	}
 
-	addPictureItems(menu: Menu, file: TFile): void {
+	addPictureItems(menu: Menu, file: TFile, viewer?: Viewer): void {
 		const { plugin } = this;
 		const add = (title: string, icon: string, action: () => void) =>
 			menu.addItem((item) => item.setSection(SECTION).setTitle(title).setIcon(icon).onClick(action));
-		add("View picture", "maximize", () => plugin.view(file));
-		add("Edit picture", "pencil", () => void openEditor(plugin, file));
-		add("Optimize picture", "shrink", () => void plugin.optimizeNow([file], plugin.settings.recipe));
-		const others = CONVERSIONS.filter(({ extensions }) => !extensions.includes(file.extension.toLowerCase()));
-		this.addSubmenu(
-			menu,
-			"Convert picture",
-			"replace",
-			others.map(({ format, name }) => ({
+		this.addCopyItem(menu, file);
+		if (!viewer) add("View picture", "maximize", () => plugin.view(file));
+		add("Edit picture", "pencil", () => (viewer ? viewer.edit() : void openEditor(plugin, file)));
+		add("Optimize picture", "shrink", () => void this.optimize(file, plugin.settings.recipe, viewer));
+		this.addSubmenu(menu, "Convert picture", "replace", this.conversions(file, viewer));
+		this.addSubmenu(menu, "Save a copy as", "copy-plus", this.copies(file));
+	}
+
+	/** Every type a picture can become, for a button that opens a menu. */
+	addConversions(menu: Menu, file: TFile, viewer: Viewer): void {
+		for (const { title, action } of this.conversions(file, viewer))
+			menu.addItem((item) => item.setTitle(title).setIcon("replace").onClick(action));
+		menu.addSeparator();
+		for (const { title, action } of this.copies(file))
+			menu.addItem((item) => item.setTitle(`Save a copy as ${title}`).setIcon("copy-plus").onClick(action));
+	}
+
+	private conversions(file: TFile, viewer?: Viewer): Option[] {
+		const { recipe } = this.plugin.settings;
+		return CONVERSIONS.filter(({ extensions }) => !extensions.includes(file.extension.toLowerCase())).map(
+			({ format, name }) => ({
 				title: `To ${name}`,
-				action: () => void plugin.optimizeNow([file], this.conversion(format)),
-			})),
-		);
-		this.addSubmenu(
-			menu,
-			"Save a copy as",
-			"copy-plus",
-			COPIES.map(({ format, name }) => ({ title: name, action: () => void plugin.copyAs([file], format) })),
+				action: () => void this.optimize(file, tidy({ ...recipe, type: format }), viewer),
+			}),
 		);
 	}
 
-	private addSubmenu(
-		menu: Menu,
-		title: string,
-		icon: string,
-		options: { title: string; action: () => void }[],
-	): void {
+	private copies(file: TFile): Option[] {
+		return COPIES.map(({ format, name }) => ({
+			title: name,
+			action: () => void this.plugin.copyAs([file], format),
+		}));
+	}
+
+	private async optimize(file: TFile, recipe: Recipe, viewer?: Viewer): Promise<void> {
+		const [made] = await this.plugin.optimizeNow([file], recipe);
+		if (made) viewer?.changed(made);
+	}
+
+	private addSubmenu(menu: Menu, title: string, icon: string, options: Option[]): void {
 		menu.addItem((item) => {
 			item.setSection(SECTION).setTitle(title).setIcon(icon);
 			const fill = (target: Menu) => {
@@ -186,9 +248,5 @@ export class PictureMenus {
 					if (event instanceof MouseEvent) list.showAtMouseEvent(event);
 				});
 		});
-	}
-
-	private conversion(format: OutputFormat): Recipe {
-		return tidy({ ...this.plugin.settings.recipe, type: format });
 	}
 }

@@ -100,7 +100,10 @@ export interface EngineCallOptions {
 export interface PictureEngine {
 	inspect(bytes: ArrayBuffer, name: string, options?: EngineCallOptions): Promise<PictureInfo>;
 	optimize(bytes: ArrayBuffer, name: string, recipe: Recipe, options?: EngineCallOptions): Promise<OptimizeOutcome>;
-	/** A picture any Obsidian version can display, no larger than maxEdge. For types it cannot show, such as HEIC, TIFF and JPEG XL. */
+	/**
+	 * A picture any Obsidian version can display, no larger than maxEdge. For types it cannot show, such as HEIC, TIFF
+	 * and JPEG XL, and for the clipboard. A small SVG drawing is enlarged, because it is sharp at any size.
+	 */
 	preview(bytes: ArrayBuffer, name: string, maxEdge: number, options?: EngineCallOptions): Promise<Blob>;
 	/** Pixels from the editor canvas, as small as that quality allows. A null quality keeps every pixel. */
 	encode(
@@ -362,6 +365,8 @@ export interface PictureActions {
 	copyAs(files: TFile[], format: CopyFormat): Promise<TFile>;
 	/** Downloads pictures linked from the web and points the notes at the local copies. */
 	saveWebPictures(pictures: WebPicture[], recipe: Recipe | null): Job;
+	/** Downloads a picture without saving it anywhere. */
+	readWebPicture(url: string): Promise<IncomingPicture>;
 }
 
 // ---------------------------------------------------------------- display

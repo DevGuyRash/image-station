@@ -1,5 +1,5 @@
 import { cameraDetails } from "./tiff";
-import { openSVG, shrinkSVG, svgHasDetails } from "./svg";
+import { enlargedSVG, openSVG, shrinkSVG, svgHasDetails } from "./svg";
 import { browserTakes, decode, encode, requestPage, resumeRequest, scale, matte } from "./codecs";
 import { hasDetails, header, metadata, unpackXMP, withoutDetails, type Header } from "./container";
 import { similarity, transparent, classify, fewColours, patches, assess } from "./quality";
@@ -619,8 +619,10 @@ async function run(task: Task, mobile: boolean): Promise<Result> {
 	const pixels = svg?.pixels ?? (await decode(bytes, h, srgb ? "srgb" : undefined));
 	const before = svg?.info ?? info(pixels, h);
 	if (task.op === "inspect") return before;
-	if (task.op === "preview")
-		return new Blob([await encode(await scale(pixels, task.edge), "png", 100)], { type: "image/png" });
+	if (task.op === "preview") {
+		const shown = svg ? await enlargedSVG(svg, task.edge) : pixels;
+		return new Blob([await encode(await scale(shown, task.edge), "png", 100)], { type: "image/png" });
+	}
 	const r = task.recipe;
 	// Only a whole-file result can replace the source on timeout. An
 	// embedded image still needs to be put back into its enclosing SVG.

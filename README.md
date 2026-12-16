@@ -31,6 +31,14 @@ You do not have to open the station. Right-click a picture or a folder to optimi
 
 For use outside Obsidian, **Save a copy as** in the same menu makes a PDF, TIFF, ICO, BMP or JPEG XL next to the picture. Select several pictures to put them in one PDF, a page each. Camera details such as the location are left out. Optimizing the folder later can turn these copies into WebP again, so keep them out of that run or move them where you need them.
 
+## Copy a picture
+
+Right-click a picture and choose **Copy picture**, then paste it into a chat, an email or another app. It works wherever Obsidian shows one: in a note you read or write, zoomed in, in a tab of its own, on a canvas and in the library. In a note you read, it also copies pictures from a website and drawings that another plugin shows there. While you edit the note, Obsidian's own **Copy image** copies the ones from a website.
+
+You always get the whole picture, the right way up, even when the note shows it small. It is copied as a PNG, which every app takes, so a HEIC photo or an SVG drawing can go anywhere. A moving picture is copied as its first frame.
+
+**View picture** shows it large, with buttons to copy, convert or edit it.
+
 ## Decide how big pictures look
 
 Right-click a picture in a note and choose **Picture size**. The picture follows along as you move the slider.

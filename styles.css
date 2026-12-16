@@ -1640,6 +1640,7 @@
 .ims-view-bar {
 	display: flex;
 	flex: none;
+	flex-wrap: wrap;
 	gap: var(--size-4-2);
 	justify-content: center;
 	padding-top: var(--size-4-3);
