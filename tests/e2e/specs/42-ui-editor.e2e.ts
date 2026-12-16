@@ -215,8 +215,8 @@ describe("editing a picture", () => {
 		await browser.keys("Much longer words".split(""));
 		await save();
 		const { pixels, ink } = await look("page.png", [
-			[160, 102],
-			[640, 102],
+			[148, 120],
+			[628, 120],
 		]);
 		expect(pixels.every(isRed)).toBe(true);
 		expect(ink.right - ink.left).toBeGreaterThan(250);
