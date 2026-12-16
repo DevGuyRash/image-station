@@ -4,7 +4,7 @@ The shared [release contract](docs/RELEASE-CONTRACT.md) does the publishing. Vie
 
 ## A new version
 
-1. Set the same new version in `manifest.json` and `package.json`, and add it to `versions.json` with the oldest Obsidian it supports. Never reuse a version: published releases cannot change.
+1. Set the same new version in `manifest.json`, `package.json` and `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and add it to `versions.json` with the oldest Obsidian it supports. Never reuse a version: published releases cannot change.
 2. Run `pnpm run release:qualify`. It builds, checks, scans, and drives the oldest supported Obsidian, the newest one and the phone layout.
 3. Push to `review` and wait for the workflow. It validates and cannot publish.
 4. Once the plugin is in Obsidian's directory, open its entry at [community.obsidian.md](https://community.obsidian.md), choose **Review branch**, enter the full commit and run the preview scan.

@@ -1,7 +1,18 @@
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-	{ ignores: ["main.js", "node_modules/**", ".obsidian-cache/**", ".local/**", "release/**", "**/*.mjs"] },
+	{
+		ignores: [
+			"main.js",
+			"node_modules/**",
+			".obsidian-cache/**",
+			".local/**",
+			"release/**",
+			"wasm/**",
+			"target/**",
+			"**/*.mjs",
+		],
+	},
 	...tseslint.configs.recommended,
 	{ rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }] } },
 );

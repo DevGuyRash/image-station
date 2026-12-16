@@ -1,16 +1,34 @@
-import type { OptimizeOutcome, PictureInfo, Recipe, ImageStationSettings, UnchangedReason } from "./contracts";
+import type {
+	OptimizeOutcome,
+	PictureInfo,
+	PictureKind,
+	Recipe,
+	ImageStationSettings,
+	UnchangedReason,
+} from "./contracts";
 
 const UNCHANGED: Record<Exclude<UnchangedReason, "unsupported">, string> = {
 	"already-small": "Already as small as it gets with these choices.",
-	animation: "This one moves. Only a moving GIF can get smaller, by becoming a WebP, so it was left alone.",
+	animation: "This one moves, and with these choices it could not get smaller and keep moving.",
 	drawing: 'Drawings (SVG) are left as they are. Turn on "Convert drawings too" to change them.',
 	editable:
-		"This drawing can still be opened in the app that made it, so it was left alone. " +
+		"The app that made this one can still change its parts, so it was left alone. " +
 		'Picking a file type with "Convert drawings too" makes it a plain picture.',
 };
 
-function explain(reason: UnchangedReason, { type }: Recipe): string {
+/** Files that hold more than one flat picture can, and only give it up for a type someone picked. */
+const HOLDS_MORE: Partial<Record<PictureKind, string>> = {
+	ico: "This icon holds several sizes, so it was left alone. Pick a file type to keep only the largest.",
+	hdr: "This one holds more light than other types can, so it was left alone. Pick a file type to change it anyway.",
+	exr: "This one holds more light than other types can, so it was left alone. Pick a file type to change it anyway.",
+};
+
+function explain(reason: UnchangedReason, { type, detail }: Recipe, kind: PictureKind): string {
 	if (reason !== "unsupported") return UNCHANGED[reason];
+	const more = HOLDS_MORE[kind];
+	if (type === "smart" && more) return more;
+	if (type === "svg") return "This one has too much going on for a drawing. Logos, icons and diagrams work best.";
+	if (detail === "size") return "It cannot get that small and still be worth looking at. Allow a bigger file.";
 	return type === "keep"
 		? "This one cannot get smaller without becoming another file type. Pick a different file type."
 		: "Not every pixel of this one can be kept. Pick a different detail.";
@@ -21,7 +39,7 @@ export function whyUnchanged(
 	{ reason, before }: Extract<OptimizeOutcome, { status: "unchanged" }>,
 	recipe: Recipe,
 ): string {
-	return [explain(reason, recipe), detailsLeft(before, recipe)].filter(Boolean).join(" ");
+	return [explain(reason, recipe, before.kind), detailsLeft(before, recipe)].filter(Boolean).join(" ");
 }
 
 /** Someone who wants camera details gone has to hear when they are not, and the other way around. */

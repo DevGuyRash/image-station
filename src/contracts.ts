@@ -7,18 +7,27 @@ import type { TFile } from "obsidian";
 
 // ---------------------------------------------------------------- engine
 
-export type OutputFormat = "webp" | "avif" | "jpeg" | "png";
-export type PictureKind = OutputFormat | "gif" | "svg" | "bmp" | "ico" | "tiff" | "heic";
+/** Types one still picture can be saved as and edited in. */
+export type StillFormat = "webp" | "avif" | "jpeg" | "png";
+/** Types a picture can become. Notes show every one of them. */
+export type OutputFormat = StillFormat | "gif" | "svg";
+/** Types Obsidian does not show in a note, or that hold no picture of their own. Only made as a separate copy. */
+export type CopyFormat = "pdf" | "tiff" | "ico" | "bmp" | "jxl";
+/** Types that only the Rust readers know. */
+export type RareKind = "tiff" | "jxl" | "psd" | "tga" | "qoi" | "pnm" | "jp2" | "hdr" | "exr";
+export type PictureKind = OutputFormat | "bmp" | "ico" | "heic" | RareKind;
 
 /** How far lossy compression may go before the visual check rejects it. */
 export type Fidelity = "highest" | "balanced" | "smallest";
 
 /**
- * every-pixel: nothing may change, so JPEG and AVIF cannot offer it
- * a fidelity:  as small as possible while it still passes the visual check
+ * every-pixel: nothing may change. A JPEG can be packed better without touching its pixels, but nothing else can become
+ *              a JPEG this way, and AVIF and GIF cannot offer it
+ * a fidelity:  as small as possible while it still passes the visual check; for SVG, how closely shapes are traced
  * number:      exactly `quality`, with no check; only for one chosen lossy type
+ * size:        the best looking file of at most `targetBytes`, scaled down only when quality alone cannot reach it
  */
-export type Detail = "every-pixel" | Fidelity | "number";
+export type Detail = "every-pixel" | Fidelity | "number" | "size";
 
 export interface Recipe {
 	/**
@@ -30,7 +39,14 @@ export interface Recipe {
 	detail: Detail;
 	/** 1 to 100. Used by the `number` detail only. */
 	quality: number;
-	/** Used with a chosen type only: turns SVG drawings into it too. Otherwise they are left as they are. */
+	/** Used by the `size` detail only. */
+	targetBytes: number;
+	/** thorough: try more ways and search harder. Several times slower, never larger. */
+	effort: "normal" | "thorough";
+	/**
+	 * Used with a chosen type only: turns SVG drawings into it too, and files another app can still take apart, such
+	 * as Excalidraw pictures and layered Photoshop documents. Otherwise they are left as they are.
+	 */
 	drawings: boolean;
 	/** Longest side in pixels; larger pictures are scaled down. Null keeps every pixel. Never applies to SVG. */
 	maxEdge: number | null;
@@ -84,18 +100,87 @@ export interface EngineCallOptions {
 export interface PictureEngine {
 	inspect(bytes: ArrayBuffer, name: string, options?: EngineCallOptions): Promise<PictureInfo>;
 	optimize(bytes: ArrayBuffer, name: string, recipe: Recipe, options?: EngineCallOptions): Promise<OptimizeOutcome>;
-	/** A picture any Obsidian version can display, no larger than maxEdge. For HEIC and TIFF, which it cannot show. */
+	/** A picture any Obsidian version can display, no larger than maxEdge. For types it cannot show, such as HEIC, TIFF and JPEG XL. */
 	preview(bytes: ArrayBuffer, name: string, maxEdge: number, options?: EngineCallOptions): Promise<Blob>;
-	/** Pixels from the editor canvas, encoded to the given kind. */
+	/** Pixels from the editor canvas, as small as that quality allows. A null quality keeps every pixel. */
 	encode(
 		pixels: ImageData,
-		format: OutputFormat,
-		quality: number,
+		format: StillFormat,
+		quality: number | null,
 		options?: EngineCallOptions,
 	): Promise<Uint8Array<ArrayBuffer>>;
+	/** A new file in a type that cannot replace the picture. PDF takes several pictures, one to a page. */
+	copyAs(
+		pictures: { bytes: ArrayBuffer; name: string }[],
+		format: CopyFormat,
+		options?: EngineCallOptions,
+	): Promise<Uint8Array<ArrayBuffer>>;
+
+	// The editor's pixel work. These never wait behind optimizing, and take the pixels handed to them.
+
+	/** Light, color and hidden areas, applied to pixels that may be a smaller view of the picture. */
+	develop(pixels: ImageData, development: Development, options?: EngineCallOptions): Promise<ImageData>;
+	/** Light and color that would bring out what is in the picture. */
+	suggestTone(pixels: ImageData, options?: EngineCallOptions): Promise<Tone>;
+	/** Makes the areas around some points clear, with soft edges. */
+	cutOut(pixels: ImageData, cuts: Cut[], options?: EngineCallOptions): Promise<ImageData>;
+	/** The part inside an even border, or the whole picture when there is none. */
+	contentBox(pixels: ImageData, options?: EngineCallOptions): Promise<PixelBox>;
+
 	/** Pictures that can usefully be submitted at once. */
 	readonly concurrency: number;
 	dispose(): void;
+}
+
+export interface PixelBox {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/** Each from -100 to 100 unless noted; 0 leaves the picture alone. */
+export interface Tone {
+	brightness: number;
+	contrast: number;
+	/** Bright parts only: negative brings detail back, positive brightens. */
+	highlights: number;
+	/** Dark parts only: positive opens them up. */
+	shadows: number;
+	/** -100 is black and white. */
+	saturation: number;
+	/** Negative is bluer, positive more orange. */
+	warmth: number;
+	/** Negative is greener, positive more pink. */
+	tint: number;
+	/** Negative softens, positive sharpens. */
+	sharpness: number;
+	/** 0 to 100: brown like an old photo. */
+	sepia: number;
+	/** Swaps light and dark, colors included. */
+	invert: boolean;
+}
+
+/** An area made unreadable at a glance. Not for secrets: what is underneath can sometimes be worked out. */
+export interface HiddenArea extends PixelBox {
+	how: "blur" | "pixelate";
+}
+
+export interface Development {
+	tone: Tone;
+	/** In pixels of the picture handed over. */
+	hidden: HiddenArea[];
+	/** How large the pixels are compared with the full picture, so that a small view looks like what gets saved. */
+	scale: number;
+}
+
+export interface Cut {
+	x: number;
+	y: number;
+	/** 0 to 100: how far a color may be from the one at the point. */
+	tolerance: number;
+	/** Only the area touching the point, or every place in the picture with that color. */
+	connected: boolean;
 }
 
 /** `message` is shown to people: a plain sentence saying what is wrong with the file. */
@@ -273,6 +358,8 @@ export interface PictureActions {
 	/** Points every link at `keep`, then removes the others. */
 	mergeDuplicates(keep: TFile, others: TFile[]): Promise<Run>;
 	remove(files: TFile[]): Promise<Run>;
+	/** Saves a copy in another type next to the first picture. The pictures themselves do not change. */
+	copyAs(files: TFile[], format: CopyFormat): Promise<TFile>;
 	/** Downloads pictures linked from the web and points the notes at the local copies. */
 	saveWebPictures(pictures: WebPicture[], recipe: Recipe | null): Job;
 }

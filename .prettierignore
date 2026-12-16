@@ -1,3 +1,5 @@
 pnpm-lock.yaml
 tests/fixtures/**
 tests/e2e/vault/**
+wasm/**
+target/**

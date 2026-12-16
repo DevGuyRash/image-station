@@ -1,6 +1,6 @@
 {
 	"name": "image-station",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Shrink, convert, resize, edit and organize the pictures in an Obsidian vault.",
 	"type": "module",
 	"private": true,
@@ -10,7 +10,8 @@
 		"pnpm": ">=11.3.0 <12"
 	},
 	"scripts": {
-		"build": "node esbuild.config.mjs production",
+		"wasm": "node scripts/wasm.mjs",
+		"build": "node scripts/wasm.mjs --check && node esbuild.config.mjs production",
 		"dev": "node esbuild.config.mjs",
 		"typecheck": "tsc --noEmit",
 		"lint": "eslint .",
@@ -20,6 +21,9 @@
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
 		"test": "node --import tsx --test \"tests/unit/**/*.test.ts\"",
+		"test:rust": "cargo test --workspace --locked --release",
+		"lint:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings",
+		"bench": "node scripts/e2e.mjs --spec tests/bench/bench.e2e.ts",
 		"test:release": "node --test tests/release-contract.test.mjs",
 		"e2e": "node scripts/e2e.mjs",
 		"e2e:latest": "IMAGE_STATION_E2E_PROFILE=latest node scripts/e2e.mjs",
@@ -27,7 +31,7 @@
 		"audit:prod": "pnpm audit --prod --audit-level high",
 		"check": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test",
 		"release:parity": "node scripts/release.mjs parity --upstream",
-		"release:validate": "pnpm run audit:prod && pnpm run build && pnpm run check && pnpm run lint:obsidian && pnpm run test:release && pnpm run e2e",
+		"release:validate": "pnpm run audit:prod && cargo deny check advisories licenses && pnpm run build && pnpm run lint:rust && pnpm run test:rust && pnpm run check && pnpm run lint:obsidian && pnpm run test:release && pnpm run e2e",
 		"release:qualify": "pnpm run release:validate && pnpm run e2e:latest && pnpm run e2e:mobile"
 	},
 	"keywords": [
@@ -73,7 +77,6 @@
 	"dependencies": {
 		"@jsquash/avif": "2.1.1",
 		"@jsquash/webp": "1.5.0",
-		"libheif-js": "1.23.7",
-		"utif2": "4.1.0"
+		"libheif-js": "1.23.7"
 	}
 }

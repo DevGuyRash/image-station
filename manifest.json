@@ -1,7 +1,7 @@
 {
 	"id": "image-station",
 	"name": "Image Station",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"minAppVersion": "1.13.4",
 	"description": "Shrink, convert, resize, edit and organize pictures. Optimize one image or whole folders, set display sizes per folder, and undo any change.",
 	"author": "DevGuyRash",

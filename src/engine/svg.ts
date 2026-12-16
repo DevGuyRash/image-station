@@ -134,7 +134,7 @@ export async function shrinkSVG(
 	for (const candidate of candidates) {
 		if (candidate === text) continue;
 		const rendered = await rasterSVG(candidate, pixels.width, pixels.height);
-		const score = similarity(pixels, rendered);
+		const score = await similarity(pixels, rendered);
 		if (score >= min) return { bytes: ascii(candidate), score, pixels: rendered };
 	}
 }

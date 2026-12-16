@@ -90,7 +90,20 @@ export class StationSettingTab extends PluginSettingTab {
 					{
 						name: "Where the station starts",
 						desc: "Also used by the right-click menu and for pictures you add.",
-						aliases: ["smart", "quality", "convert", "webp", "avif", "jpeg", "png", "metadata", "resize"],
+						aliases: [
+							"smart",
+							"quality",
+							"convert",
+							"webp",
+							"avif",
+							"jpeg",
+							"png",
+							"gif",
+							"svg",
+							"metadata",
+							"resize",
+							"kilobytes",
+						],
 						render: (setting) => {
 							setting.settingEl.addClass("ims-settings-method");
 							mark(setting, "shrink", "green");

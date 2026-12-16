@@ -1,19 +1,47 @@
-import type { OutputFormat, Recipe, PictureInfo, OptimizeOutcome } from "../contracts";
+import type {
+	CopyFormat,
+	Cut,
+	Development,
+	OptimizeOutcome,
+	PictureInfo,
+	PixelBox,
+	Recipe,
+	StillFormat,
+	Tone,
+} from "../contracts";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
+export interface Picture {
+	bytes: ArrayBuffer;
+	name: string;
+}
 export type Task =
-	| { op: "inspect"; bytes: ArrayBuffer }
-	| { op: "optimize"; bytes: ArrayBuffer; recipe: Recipe }
-	| { op: "preview"; bytes: ArrayBuffer; edge: number }
-	| { op: "encode"; pixels: ImageData; format: OutputFormat; quality: number };
-export type Result = PictureInfo | OptimizeOutcome | Blob | Bytes;
+	| { op: "inspect"; bytes: ArrayBuffer; name: string }
+	| { op: "optimize"; bytes: ArrayBuffer; name: string; recipe: Recipe }
+	| { op: "preview"; bytes: ArrayBuffer; name: string; edge: number }
+	| { op: "copyAs"; count: number; format: CopyFormat }
+	| { op: "encode"; pixels: ImageData; format: StillFormat; quality: number | null }
+	| Retouch;
+/** The editor's work. Somebody is watching, so it gets a worker of its own. */
+export type Retouch =
+	| { op: "develop"; pixels: ImageData; development: Development }
+	| { op: "suggestTone"; pixels: ImageData }
+	| { op: "cutOut"; pixels: ImageData; cuts: Cut[] }
+	| { op: "contentBox"; pixels: ImageData };
+export type Result = PictureInfo | OptimizeOutcome | Blob | Bytes | ImageData | Tone | PixelBox;
 
-// Some WebViews only expose a canvas on the document. SVG also needs an image element.
-export type Render =
+// Workers ask for one picture at a time. SVG and some WebViews also
+// need a canvas or image element on the document.
+export type ResponseData = ImageData | Blob | Picture;
+export type WorkerRequest =
+	| { op: "page"; index: number }
 	| { op: "read"; blob: Blob; colorSpace?: PredefinedColorSpace; width?: number; height?: number }
-	| { op: "write"; pixels: ImageData; type: string; quality: number }
-	| { op: "scale"; pixels: ImageData; width: number; height: number };
-export type Reply = { result: Result } | { error: string } | { render: Render };
+	| { op: "write"; pixels: ImageData; type: string; quality: number };
+export type Reply =
+	| { candidate: Extract<OptimizeOutcome, { status: "optimized" }> }
+	| { result: Result }
+	| { error: string }
+	| { request: WorkerRequest };
 
 export function dimensions(width: number, height: number, mobile: boolean) {
 	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)

@@ -1,6 +1,7 @@
 import { MarkdownView, TFile, getLinkpath, type Plugin } from "obsidian";
 import type { Display, Library, SettingsSource, PictureSize, SizeExplanation } from "../contracts";
-import { decode, picture } from "../vault/links";
+import { PICTURE_NAME } from "../pictures";
+import { decode } from "../vault/links";
 import { reachOf } from "./reach";
 import { edit, type Section } from "./edit";
 import { paint, clear, writtenAlt } from "./paint";
@@ -190,7 +191,7 @@ export function createDisplay(plugin: Plugin, library: Library, settings: Settin
 		plugin.registerEvent(
 			// Obsidian goes on showing the picture it has loaded when another takes its name.
 			vault.on("create", (file) => {
-				if (disposed || !(file instanceof TFile) || !picture.test(file.name)) return;
+				if (disposed || !(file instanceof TFile) || !PICTURE_NAME.test(file.name)) return;
 				const now = vault.getResourcePath(file),
 					[address] = now.split("?");
 				for (const ref of tracked) {

@@ -7,16 +7,15 @@ import webpBinary from "@jsquash/webp/codec/enc/webp_enc.wasm";
 import { defaultOptions as webpOptions } from "@jsquash/webp/meta.js";
 import makeHeif from "libheif-js/libheif-wasm/libheif.js";
 import heifBinary from "libheif-js/libheif-wasm/libheif.wasm";
-import { orient, readTiff } from "./tiff";
-import type { OutputFormat } from "../contracts";
-import { dimensions, type Bytes, type Render } from "./protocol";
-import { requireValid, png } from "./binary";
+import { orient } from "./tiff";
+import type { StillFormat } from "../contracts";
+import { dimensions, type Bytes, type Picture, type ResponseData, type WorkerRequest } from "./protocol";
+import { requireValid, png, join, string } from "./binary";
 import { orientation, type Header } from "./container";
+import { readRare } from "./formats";
+import { loadShrink, samples, encodePNG } from "./shrink";
+import { inflate } from "./wasm";
 
-async function inflate(binary: Uint8Array) {
-	const stream = new Blob([binary as Bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-	return new Response(stream).arrayBuffer();
-}
 let avif: Awaited<ReturnType<typeof makeAvif>>, webp: Awaited<ReturnType<typeof makeWebp>>;
 interface HeifImage {
 	is_primary(): boolean;
@@ -48,14 +47,17 @@ async function heic(b: Bytes, mobile: boolean) {
 	}
 }
 
-let resume: ((result: ImageData | Blob) => void) | undefined;
-function request<T extends ImageData | Blob>(render: Render) {
+let resume: ((result: ResponseData) => void) | undefined;
+function request<T extends ResponseData>(message: WorkerRequest) {
 	return new Promise<T>((resolve) => {
 		resume = resolve as typeof resume;
-		self.postMessage({ render });
+		self.postMessage({ request: message });
 	});
 }
-export function rendered(result: ImageData | Blob) {
+export function requestPage(index: number) {
+	return request<Picture>({ op: "page", index });
+}
+export function resumeRequest(result: ResponseData) {
 	resume?.(result);
 	resume = undefined;
 }
@@ -99,10 +101,22 @@ export async function decode(
 	return h.kind === "heic" && !h.transformed ? orient(image, rotation) : image;
 }
 async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: PredefinedColorSpace) {
-	if (h.kind === "tiff") return readTiff(b, h, mobile);
 	dimensions(h.width, h.height, mobile);
 	if (h.kind === "heic") return heic(b, mobile);
+	if (["tiff", "jxl", "psd", "tga", "qoi", "pnm", "jp2", "hdr", "exr"].includes(h.kind))
+		return readRare(b, h, mobile);
 
+	// Browser choices vary when several images share one directory. Give
+	// the decoder only the largest entry, including for bitmap-based icons.
+	if (h.kind === "ico" && h.extra && h.iconEntry) {
+		const entry = b.slice(h.iconEntry, h.iconEntry + 16);
+		const v = new DataView(entry.buffer);
+		const start = v.getUint32(12, true),
+			end = start + v.getUint32(8, true);
+		requireValid(end <= b.length);
+		v.setUint32(12, 22, true);
+		b = join(new Uint8Array([0, 0, 1, 0, 1, 0]), entry, b.subarray(start, end));
+	}
 	const blob = new Blob([b], { type: h.kind === "ico" ? "image/x-icon" : "image/" + h.kind });
 	if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined")
 		return request<ImageData>({ op: "read", blob, colorSpace });
@@ -115,24 +129,25 @@ async function read(b: Bytes, h: Header, mobile: boolean, colorSpace: Predefined
 		bitmap.close();
 	}
 }
-export function scaledSize(pixels: Pick<ImageData, "width" | "height">, edge: number | null) {
+export function scaledSize(pixels: Pick<ImageData, "width" | "height">, edge: number | null, enlarge = false) {
 	const longest = Math.max(pixels.width, pixels.height);
-	if (edge === null || longest <= edge) return { width: pixels.width, height: pixels.height };
+	if (edge === null || (!enlarge && longest <= edge)) return { width: pixels.width, height: pixels.height };
 	requireValid(Number.isSafeInteger(edge) && edge > 0);
 	const width = Math.max(1, Math.round((pixels.width * edge) / longest)),
 		height = Math.max(1, Math.round((pixels.height * edge) / longest));
 	return { width, height };
 }
-export async function scale(pixels: ImageData, edge: number | null) {
-	const { width, height } = scaledSize(pixels, edge);
+export async function scale(pixels: ImageData, edge: number | null, enlarge = false) {
+	const { width, height } = scaledSize(pixels, edge, enlarge);
 	if (width === pixels.width && height === pixels.height) return pixels;
-	if (typeof OffscreenCanvas === "undefined") return request<ImageData>({ op: "scale", pixels, width, height });
-	const src = canvas(pixels.width, pixels.height, pixels.colorSpace),
-		dst = canvas(width, height, pixels.colorSpace);
-	src.putImageData(pixels, 0, 0);
-	dst.imageSmoothingQuality = "high";
-	dst.drawImage(src.canvas, 0, 0, width, height);
-	return dst.getImageData(0, 0, width, height, { colorSpace: pixels.colorSpace });
+	const result = (await loadShrink()).resize(samples(pixels), pixels.width, pixels.height, width, height);
+	requireValid(result);
+	return new ImageData(
+		new Uint8ClampedArray(result.buffer as ArrayBuffer, result.byteOffset, result.length),
+		width,
+		height,
+		{ colorSpace: pixels.colorSpace },
+	);
 }
 export function matte(pixels: ImageData, hex: string) {
 	const out = new ImageData(pixels.width, pixels.height, { colorSpace: pixels.colorSpace });
@@ -144,14 +159,39 @@ export function matte(pixels: ImageData, hex: string) {
 	}
 	return out;
 }
+// The browser colour-manages into Display P3, so export the browser's
+// own P3 profile. Copying an input camera profile would mislabel these samples.
+let p3: Bytes | undefined;
+async function pngProfile() {
+	if (p3) return p3;
+	const bytes = await browserEncode(new ImageData(1, 1, { colorSpace: "display-p3" }), "png", 100, false);
+	const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+	for (let i = 8; i + 12 <= bytes.length;) {
+		const end = i + 12 + v.getUint32(i);
+		if (string(bytes, i + 4, 4) === "iCCP") return (p3 = bytes.slice(i, end));
+		i = end;
+	}
+}
+
 export async function encode(
 	pixels: ImageData,
-	format: OutputFormat,
+	format: StillFormat,
 	quality: number,
 	lossless = false,
+	hard = false,
+	fullChroma = false,
 ): Promise<Bytes> {
 	const { data, width, height } = pixels;
 	const q = Math.max(1, Math.min(100, quality));
+	if (format === "png") {
+		const profile = pixels.colorSpace === "display-p3" ? await pngProfile() : null;
+		if (profile === undefined) return browserEncode(pixels, format, q, lossless);
+		const result = await encodePNG(pixels, 0, hard);
+		requireValid(result);
+		// An RGB profile cannot describe a grayscale PNG.
+		if (profile && (result[25] === 0 || result[25] === 4)) return browserEncode(pixels, format, q, lossless);
+		return profile ? join(result.subarray(0, 33), profile, result.subarray(33)) : result;
+	}
 	if (format === "avif") {
 		if (!avif) {
 			const options = { noInitialRun: true, wasmBinary: await inflate(avifBinary) };
@@ -161,8 +201,8 @@ export async function encode(
 			...avifOptions,
 			quality: q,
 			qualityAlpha: 100,
-			speed: 9,
-			subsample: 3,
+			speed: hard ? 6 : 9,
+			subsample: fullChroma ? 1 : 3,
 		});
 		requireValid(result);
 		const bytes = result.slice();
@@ -175,21 +215,26 @@ export async function encode(
 		}
 		return bytes;
 	}
-	if (format === "webp" && lossless && pixels.colorSpace !== "display-p3") {
+	if (format === "webp" && (lossless || hard) && pixels.colorSpace !== "display-p3") {
 		if (!webp) {
 			const options = { noInitialRun: true, wasmBinary: await inflate(webpBinary) };
 			webp = await makeWebp(options);
 		}
 		const result = webp.encode(data, width, height, {
 			...webpOptions,
-			quality: 55,
-			method: width * height > 250000 ? 1 : 3,
-			lossless: 1,
+			quality: lossless ? (hard ? 90 : 55) : q,
+			method: hard ? 5 : width * height > 250000 ? 1 : 3,
+			lossless: Number(lossless),
+			use_sharp_yuv: Number(!lossless),
 			exact: 1,
 		});
 		requireValid(result);
 		return result.slice();
 	}
+	return browserEncode(pixels, format, q, lossless);
+}
+async function browserEncode(pixels: ImageData, format: StillFormat, q: number, lossless: boolean): Promise<Bytes> {
+	const { width, height } = pixels;
 	const type = "image/" + format;
 	let blob: Blob;
 	if (typeof OffscreenCanvas === "undefined")

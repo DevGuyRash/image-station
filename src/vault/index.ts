@@ -1,4 +1,4 @@
-import { requestUrl, type Plugin, type TFile } from "obsidian";
+import { Platform, requestUrl, type Plugin, type TFile } from "obsidian";
 import type {
 	History,
 	Library,
@@ -22,7 +22,8 @@ import { covers } from "../recipe";
 import { whyUnchanged } from "../words";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
-import { folder, join, decode, picture } from "./links";
+import { PICTURE_NAME } from "../pictures";
+import { folder, join, decode } from "./links";
 import { Names, namePattern, replaceExtension } from "./names";
 
 export interface VaultServices {
@@ -262,7 +263,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		let name = input.name.split(/[\\/]/).pop()!,
 			bytes = original,
 			technique = "Saved as it was";
-		if (!picture.test(name)) throw new Error("Choose a picture with a supported file name.");
+		if (!PICTURE_NAME.test(name)) throw new Error("Choose a picture with a supported file name.");
 		let applied: Recipe | undefined;
 		if (recipe)
 			try {
@@ -414,6 +415,23 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 				]);
 				return vault.getFileByPath(to)!;
 			}),
+		async copyAs(files, format) {
+			const [first] = files;
+			if (!first) throw new Error("Choose a picture first.");
+			files.forEach(valid);
+			// They are all in memory at once, so say no before reading them instead of taking Obsidian down.
+			const room = Platform.isMobile ? 100e6 : 400e6;
+			if (files.reduce((sum, file) => sum + file.stat.size, 0) > room)
+				throw new Error("These pictures are too large to put together here. Try fewer of them.");
+			const pictures = [];
+			for (const file of files) pictures.push({ bytes: await vault.readBinary(file), name: file.name });
+			const bytes = new Blob([await engine.copyAs(pictures, format)]);
+			return history.exclusive(async () => {
+				const to = names().reserve(replaceExtension(first.path, format));
+				await history.commit("add", [{ from: null, to, bytes, technique: `${format.toUpperCase()} copy` }]);
+				return vault.getFileByPath(to)!;
+			});
+		},
 		add(pictures, recipe, where) {
 			const items: JobItem[] = pictures.map(({ name, bytes }) => ({
 				path: name,

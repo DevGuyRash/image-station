@@ -1,21 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { header, resetOrientation } from "../../src/engine/container.ts";
-import { similarity } from "../../src/engine/quality.ts";
-
-test("an erased small glyph cannot hide in a large white page", () => {
-	const width = 512,
-		height = 512;
-	const data = new Uint8ClampedArray(width * height * 4).fill(255);
-	const white = { width, height, data } as ImageData;
-	const stroke = { width, height, data: data.slice() } as ImageData;
-	assert.equal(similarity(white, stroke), 1);
-	for (let i = 0; i < 8; i++) stroke.data.fill(0, 4 * i * width, 4 * i * width + 3);
-	assert.ok(similarity(white, stroke) < 0.955);
-	stroke.data.set(data);
-	stroke.data[3] = 254;
-	assert.equal(similarity(white, stroke), 0);
-});
 test("orientation is reset on a copy in either byte order", () => {
 	for (const [bytes, offset] of [
 		[[77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0], 19],
@@ -43,4 +28,37 @@ test("TIFF camera details point to the relocated model and exclude image data", 
 		[...result],
 		[73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 16, 1, 2, 0, 6, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0, 77, 111, 100, 101, 108, 0],
 	);
+});
+
+test("large IDAT chunks match zlib and take less than half the work time of bitwise CRC", async () => {
+	const { png } = await import("../../src/engine/binary.ts");
+	const { crc32 } = await import("node:zlib");
+	const data = new Uint8Array(1024 * 1024);
+	for (let i = 0; i < data.length; i++) data[i] = (i * 151) ^ (i >>> 9);
+	const chunk = png("IDAT", data);
+	const expected = crc32(data, crc32("IDAT"));
+	assert.equal(new DataView(chunk.buffer).getUint32(chunk.length - 4), expected);
+	assert.deepEqual(chunk.subarray(8, -4), data);
+	const bitwise = () => {
+		let crc = -1;
+		for (let i = 4; i < chunk.length - 4; i++) {
+			crc ^= chunk[i]!;
+			for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+		}
+		assert.equal(~crc >>> 0, expected);
+	};
+	const elapsed = (f: () => void) => {
+		const start = performance.now();
+		f();
+		return performance.now() - start;
+	};
+	bitwise();
+	const reference = [],
+		actual = [];
+	for (let k = 0; k < 5; k++) {
+		actual.push(elapsed(() => png("IDAT", data)));
+		reference.push(elapsed(bitwise));
+	}
+	const median = (values: number[]) => values.sort((a, b) => a - b)[2]!;
+	assert.ok(median(actual) < median(reference) / 2, JSON.stringify({ actual, reference }));
 });

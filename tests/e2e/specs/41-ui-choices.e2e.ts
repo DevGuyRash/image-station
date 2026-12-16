@@ -1,7 +1,18 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
 import { formatBytes } from "../../../src/ui/format";
-import { createNote, createPicture, digest, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
+import {
+	chooseMenuItem,
+	createNote,
+	createPicture,
+	digest,
+	loudTheme,
+	openTab,
+	paths,
+	press,
+	runs,
+	withPlugin,
+} from "../ui-helpers";
 
 const row = (name: string) =>
 	$(`//*[contains(@class,"ims-row") and @role="option"][.//*[contains(@class,"ims-row-name") and text()="${name}"]]`);
@@ -258,12 +269,7 @@ describe("choosing what happens to pictures", () => {
 	it("keeps the chosen option apart from the others under a theme that paints every button alike", async () => {
 		await createPicture("a.png", 300, 200);
 		await optimizeAll();
-		await browser.execute(() => {
-			const style = document.head.createEl("style", { attr: { id: "loud-theme" } });
-			style.textContent = `body button:not(.clickable-icon, [aria-label="Sticker"]):not(.markdown-rendered button.copy, .x .y) {
-				background: rgb(1, 2, 3); color: rgb(4, 5, 6); animation: loud 1s infinite; }
-				@keyframes loud { to { opacity: 0.2; } }`;
-		});
+		await loudTheme(true);
 		try {
 			await choose("highest");
 			const look = await browser.execute(() =>
@@ -288,7 +294,7 @@ describe("choosing what happens to pictures", () => {
 			}
 			expect(on[0]!.color).not.toBe(on[0]!.backgroundColor);
 		} finally {
-			await browser.execute(() => document.getElementById("loud-theme")?.remove());
+			await loudTheme(false);
 		}
 	});
 
@@ -342,5 +348,67 @@ describe("choosing what happens to pictures", () => {
 		await expect(choice("highest")).toHaveAttribute("aria-pressed", "true");
 		await choose("number");
 		await expect($('.ims-group input[type="range"]')).toBeDisplayed();
+	});
+
+	it("keeps a picture under the size someone picked, and says what it will weigh first", async () => {
+		await createPicture("big.png", 1600, 1200, 4);
+		await optimizeAll();
+		await choose("size");
+		const limit = $('.ims-bench .ims-picker[data-value="500000"]');
+		await limit.scrollIntoView({ block: "center" });
+		await limit.click();
+		await chooseMenuItem("100 KB");
+		await expect($('.ims-bench .ims-picker[data-value="100000"]')).toBeExisting();
+		await settled();
+		await press("Optimize 1 picture", ".ims-station");
+		await browser.waitUntil(async () => !(await paths()).includes("big.png"), { timeout: 60_000 });
+		const [saved] = (await paths()).filter((path) => path.startsWith("big."));
+		const { size, kind } = await withPlugin(async (plugin, path) => {
+			const bytes = await plugin.app.vault.adapter.readBinary(path);
+			return { size: bytes.byteLength, kind: (await plugin.engine.inspect(bytes, path)).kind };
+		}, saved!);
+		expect(size).toBeLessThanOrEqual(100_000);
+		expect(size).toBeGreaterThan(50_000);
+		expect(["webp", "avif", "jpeg"]).toContain(kind);
+	});
+
+	it("saves copies in other types from the right-click menu without touching the picture", async () => {
+		await createPicture("photo.png", 300, 200, 1);
+		const before = await digest("photo.png");
+		await withPlugin(async (plugin) => {
+			const file = plugin.app.vault.getFileByPath("photo.png")!;
+			for (const format of ["tiff", "jxl", "ico", "bmp"] as const) await plugin.copyAs([file], format);
+			await plugin.copyAs([file, plugin.app.vault.getFileByPath("photo.tiff")!], "pdf");
+		});
+		expect(await paths()).toEqual(
+			expect.arrayContaining(["photo.bmp", "photo.ico", "photo.jxl", "photo.pdf", "photo.tiff"]),
+		);
+		expect(await digest("photo.png")).toBe(before);
+		expect(await kindOf("photo.jxl")).toBe("jxl");
+		// A copy can be taken back, also after it moved.
+		await withPlugin(async (plugin) => {
+			const { app, history } = plugin;
+			await app.fileManager.renameFile(app.vault.getFileByPath("photo.pdf")!, "album.pdf");
+			const [run] = await history.runs();
+			await plugin.putBack(run!.id);
+		});
+		expect((await paths()).filter((path) => path.endsWith(".pdf"))).toEqual([]);
+		// A note that shows the PDF keeps it, and more pictures than fit in memory are refused before they are read.
+		const refused = await withPlugin(async (plugin) => {
+			const { app, history } = plugin;
+			const file = app.vault.getFileByPath("photo.png")!;
+			await plugin.copyAs([file], "pdf");
+			await app.vault.create("Scan.md", "![[photo.pdf]]\n");
+			const [run] = await history.runs();
+			await plugin.putBack(run!.id);
+			const copying = plugin.actions.copyAs([{ ...file, stat: { ...file.stat, size: 1e9 } } as never], "pdf");
+			return copying.then(() => "", String);
+		});
+		expect(await paths()).toContain("photo.pdf");
+		expect(refused).toContain("picture");
+		// Types Obsidian cannot draw still show up, and can be looked at and edited.
+		await withPlugin((plugin) => plugin.view(plugin.app.vault.getFileByPath("photo.jxl")!));
+		const shown = $(".ims-wide-modal .ims-stage img");
+		await browser.waitUntil(async () => (await shown.getProperty("naturalWidth")) === 300);
 	});
 });

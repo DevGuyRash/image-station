@@ -28,13 +28,21 @@ export function riff(id: string, b: Bytes) {
 	return join(ascii(id), numberBytes(b.length, 4), b, new Uint8Array(b.length % 2));
 }
 export const webp = (data: Bytes) => riff("RIFF", join(ascii("WEBP"), data));
+// Reflected CRC-32. Generate the eight-bit transitions once per worker.
+const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
+	let c = byte;
+	for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+	return c;
+});
 export function png(id: string, b: Bytes) {
-	const data = join(ascii(id), b);
+	const chunk = new Uint8Array(12 + b.length);
+	const view = new DataView(chunk.buffer);
+	view.setUint32(0, b.length);
+	chunk.set(ascii(id), 4);
+	chunk.set(b, 8);
 	let crc = -1;
-	for (const v of data) {
-		crc ^= v;
-		for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-	}
-	return join(numberBytes(b.length, 4, false), data, numberBytes(~crc, 4, false));
+	for (let i = 4; i < chunk.length - 4; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ chunk[i]!) & 255]!;
+	view.setUint32(chunk.length - 4, ~crc);
+	return chunk;
 }
 export const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
