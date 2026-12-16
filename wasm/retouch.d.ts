@@ -1,8 +1,11 @@
 
-/**
- * Proves that the module loads.
- */
-export function ready(): boolean;
+export function bounds(data: Uint8Array | number[], w: number): Uint32Array;
+
+export function cut(data: Uint8Array, w: number, cuts: Int32Array | number[]): void;
+
+export function develop(data: Uint8Array, w: number, tone: Float32Array | number[], scale: number, areas: Int32Array | number[]): void;
+
+export function suggest(data: Uint8Array | number[]): Int32Array;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 

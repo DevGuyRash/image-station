@@ -1,4 +1,3 @@
-import * as tiff from "utif2";
 import { dimensions, type Bytes } from "./protocol";
 import { requireValid } from "./binary";
 import { type Header } from "./container";
@@ -21,10 +20,9 @@ export function orient(image: ImageData, orientation: number) {
 	return out;
 }
 
-// Read just one bounded image directory. UTIF's generic metadata parser follows
-// arbitrary subdirectory pointers (including cycles) and trusts tag counts.
-export async function readTiff(b: Bytes, h: Header, mobile: boolean) {
-	const v = new DataView(b.buffer),
+// Validate the first directory without following untrusted subdirectory pointers.
+export function tiffDirectory(b: Bytes, h: Header, mobile = false) {
+	const v = new DataView(b.buffer, b.byteOffset, b.length),
 		le = b[0] === 73;
 	const u16 = (i: number) => v.getUint16(i, le),
 		u32 = (i: number) => v.getUint32(i, le);
@@ -32,13 +30,18 @@ export async function readTiff(b: Bytes, h: Header, mobile: boolean) {
 		entries = u16(base),
 		end = base + 2 + entries * 12;
 	requireValid(base >= 8 && entries <= 1024);
-	if (u32(end)) throw new Error("This TIFF has several pages. Export a single page first.");
+	h.extra = !!u32(end);
+	let photo = 0;
 	const tags: Record<string, number[] | Bytes> = {};
 	let remaining = 1e6;
 	for (let i = base + 2; i < end; i += 12) {
 		const id = u16(i),
 			type = u16(i + 2),
 			count = u32(i + 4);
+		if (id === 262) {
+			requireValid(type === 3 && count === 1);
+			photo = i + 8;
+		}
 		if (id === 34665 || id === 34853 || id === 271 || id === 272 || id === 306) h.camera = true;
 		if (id === 700) {
 			const start = count > 4 ? u32(i + 8) : i + 8;
@@ -61,11 +64,14 @@ export async function readTiff(b: Bytes, h: Header, mobile: boolean) {
 				: Array.from({ length: count }, (_, n) => (unit === 2 ? u16(offset + 2 * n) : u32(offset + 4 * n)));
 	}
 	const tag = (id: number) => tags["t" + id]?.[0] ?? 0;
-	dimensions(tag(256), tag(257), mobile);
+	h.width = tag(256);
+	h.height = tag(257);
+	dimensions(h.width, h.height, mobile);
 	if (tags.t322) dimensions(tag(322), tag(323), mobile);
 	h.deep = tag(258) > 8;
 	requireValid(
-		tag(258) <= 16 &&
+		tag(258) <= 32 &&
+			(tag(262) !== 3 || tags.t320) &&
 			tag(277) <= 4 &&
 			tag(284) !== 2 &&
 			[0, 1, 2, 3, 5].includes(tag(262)) &&
@@ -85,32 +91,15 @@ export async function readTiff(b: Bytes, h: Header, mobile: boolean) {
 		requireValid(length > 0 && start + length <= b.length);
 		const rows = tag(322) ? tileHeight : Math.min(tileHeight, tag(257) - i * tileHeight);
 		if ((tag(259) || 1) === 1) requireValid(length >= stride * rows);
-		// UTIF inflates a complete strip before checking its size. Enforce the
-		// geometry bound with a streaming pass before allowing that allocation.
-		if (tag(259) === 8 || tag(259) === 32946) {
-			const reader = new Blob([b.subarray(start, start + length)])
-				.stream()
-				.pipeThrough(new DecompressionStream("deflate"))
-				.getReader();
-			let left = stride * rows;
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					left -= value.length;
-					requireValid(left >= 0);
-				}
-				requireValid(left === 0);
-			} finally {
-				await reader.cancel();
-			}
-		}
 	}
-	const page = tags as tiff.IFD;
-	tiff.decodeImage(b.buffer, page);
-	requireValid(page.data?.length);
-	const pixels = new ImageData(new Uint8ClampedArray(tiff.toRGBA8(page)), page.width, page.height);
-	return orient(pixels, tag(274) || 1);
+	return {
+		rotation: tag(274) || 1,
+		associated: tag(338) === 1,
+		palette: tag(262) === 3 ? tags.t320 : null,
+		bits: tag(258),
+		photo,
+		le,
+	};
 }
 
 // Rebase camera tags into a standalone EXIF TIFF. Never copy the file's strips,

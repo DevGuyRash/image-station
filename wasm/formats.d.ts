@@ -1,8 +1,9 @@
 
-/**
- * Proves that the module loads.
- */
-export function ready(): boolean;
+export function copy(kind: string, rgba: Uint8Array | number[], w: number, h: number): Uint8Array | undefined;
+
+export function read(kind: string, b: Uint8Array | number[], w: number, h: number): Uint8Array | undefined;
+
+export function trace(data: Uint8Array | number[], w: number, quality: number): string | undefined;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 

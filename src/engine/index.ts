@@ -124,10 +124,17 @@ export function createEngine(): PictureEngine {
 								if (active.has(job)) worker.postMessage({ rendered: result });
 							})
 							.catch(fail);
+					} else if ("result" in data && data.result instanceof Uint8Array && isRetouch(job.task)) {
+						const { width, height, colorSpace } = job.task.pixels;
+						finish(new ImageData(new Uint8ClampedArray(data.result.buffer), width, height, { colorSpace }));
 					} else finish("error" in data ? new PictureError(data.error) : data.result);
 				};
-				// Structured clone preserves the caller's original for history and subsequent recipes.
-				worker.postMessage({ task: job.task, mobile });
+				// Cloning an ImageData serializes the entire picture. Transfer one private copy instead.
+				if (isRetouch(job.task)) {
+					const { width, height, colorSpace, data } = job.task.pixels;
+					const pixels = { width, height, colorSpace, data: data.slice() };
+					worker.postMessage({ task: { ...job.task, pixels }, mobile }, [pixels.data.buffer]);
+				} else worker.postMessage({ task: job.task, mobile });
 			} catch {
 				active.delete(job);
 				job.worker?.terminate();

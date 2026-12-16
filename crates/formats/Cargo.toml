@@ -17,3 +17,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["tiff","pnm","tga","qoi","hdr","exr"] }
+jxl-oxide = { version = "0.12.6", default-features = false }
+hayro-jpeg2000 = { version = "0.6", default-features = false, features = ["std"] }
+zune-jpegxl = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = "0.5"
+flate2 = "1"
+tiff-codec = { package = "tiff", version = "0.11", default-features = false }
