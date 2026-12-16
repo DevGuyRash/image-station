@@ -21,7 +21,7 @@ interface Outcome {
 	kind?: string;
 	size?: [number, number];
 	share?: number;
-	/** How far the colors are from the original on average, from 0 to 255. */
+	/** How far the average color of a part is from the original, from 0 to 255. */
 	off?: number;
 	wide?: boolean;
 	reason?: string;
@@ -110,14 +110,27 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 						super.postMessage({ ...message, mobile: true }, transfer as Transferable[]);
 					}
 				};
+			// The average color of every part, in 16 rows of 16. Shrinking would skip pixels where there is no graphics card.
 			const look = async (blob: Blob) => {
 				const bitmap = await createImageBitmap(blob);
-				const context = new OffscreenCanvas(64, 64).getContext("2d")!;
-				context.imageSmoothingQuality = "high";
-				context.drawImage(bitmap, 0, 0, 64, 64);
-				const size: [number, number] = [bitmap.width, bitmap.height];
+				const { width, height } = bitmap;
+				const rows = Math.floor(height / 16);
+				const columns = Math.floor(width / 16);
+				const context = new OffscreenCanvas(width, rows).getContext("2d", { willReadFrequently: true })!;
+				const parts: number[] = [];
+				for (let row = 0; row < 16; row++) {
+					context.clearRect(0, 0, width, rows);
+					context.drawImage(bitmap, 0, -row * rows);
+					const { data } = context.getImageData(0, 0, width, rows);
+					const sums = new Float64Array(16 * 4);
+					for (let y = 0; y < rows; y++)
+						for (let x = 0; x < columns * 16; x++)
+							for (let c = 0; c < 4; c++)
+								sums[Math.floor(x / columns) * 4 + c]! += data[(y * width + x) * 4 + c]!;
+					parts.push(...sums.map((sum) => sum / rows / columns));
+				}
 				bitmap.close();
-				return { size, data: context.getImageData(0, 0, 64, 64).data };
+				return { size: [width, height] as [number, number], parts };
 			};
 			try {
 				const engine = await fresh();
@@ -184,13 +197,15 @@ async function optimize(phone: Phone, job: Job): Promise<Outcome> {
 						if (out.status !== "optimized") return { reason: out.reason };
 						{
 							const [before, after] = [await look(photo), await look(new Blob([out.bytes]))];
-							let off = 0;
-							before.data.forEach((value, i) => (off += Math.abs(value - after.data[i]!) / 4096 / 3));
+							const off = before.parts.reduce(
+								(sum, part, i) => sum + Math.abs(part - after.parts[i]!),
+								0,
+							);
 							return {
 								kind: out.kind,
 								size: after.size,
 								share: out.bytes.length / photo.size,
-								off,
+								off: off / before.parts.length,
 								wide: new TextDecoder("latin1").decode(out.bytes.subarray(0, 64)).includes("ICCP"),
 							};
 						}
@@ -230,10 +245,10 @@ describe("Large photos", () => {
 		const photo = await optimize(null, PHOTO);
 		expect(photo).toMatchObject({ kind: "webp", size: [5712, 4284] });
 		expect(photo.share).toBeLessThan(0.8);
-		expect(photo.off).toBeLessThan(2);
+		expect(photo.off).toBeLessThan(1);
 		const small = await optimize(null, { ...PHOTO, recipe: { maxEdge: 1600 } });
 		expect(small).toMatchObject({ kind: "webp", size: [1600, 1200] });
-		expect(small.off).toBeLessThan(2);
+		expect(small.off).toBeLessThan(1);
 	});
 
 	it("refuses what is larger still", async () => {
@@ -252,7 +267,7 @@ describe("Large photos", () => {
 				const outcome = await optimize("iphone", { ...size, wide });
 				expect(outcome).toMatchObject({ kind: "webp", size: [size.width, size.height], wide });
 				expect(outcome.share).toBeLessThan(0.8);
-				expect(outcome.off).toBeLessThan(2);
+				expect(outcome.off).toBeLessThan(1);
 			});
 
 	it("refuses a type that an iPhone can only save empty at this size", async () => {
@@ -265,7 +280,7 @@ describe("Large photos", () => {
 		const recipe = { detail: "size", targetBytes: 3_000_000 } as const;
 		const outcome = await optimize("iphone", { ...PHOTO, wide: true, recipe });
 		expect(outcome).toMatchObject({ kind: "webp", size: [5712, 4284] });
-		expect(outcome.off).toBeLessThan(4);
+		expect(outcome.off).toBeLessThan(1);
 	});
 
 	it("says why an iPhone leaves a large JPEG that has to stay one alone", async () => {
