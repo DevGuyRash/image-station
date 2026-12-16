@@ -1,8 +1,8 @@
 import { Menu, Notice, TFile, TFolder, type TAbstractFile } from "obsidian";
-import type { OutputFormat, PictureLink, Recipe } from "../contracts";
+import type { CopyFormat, OutputFormat, PictureLink, Recipe } from "../contracts";
 import type ImageStation from "../main";
 import { tidy } from "../recipe";
-import { openEditor } from "./editor-modal";
+import { openEditor } from "./editor/modal";
 import { countPictures } from "./format";
 import { SizePopover } from "./size-popover";
 
@@ -11,6 +11,16 @@ const CONVERSIONS: { format: OutputFormat; name: string; extensions: string[] }[
 	{ format: "avif", name: "AVIF", extensions: ["avif"] },
 	{ format: "jpeg", name: "JPEG", extensions: ["jpg", "jpeg"] },
 	{ format: "png", name: "PNG", extensions: ["png"] },
+	{ format: "gif", name: "GIF", extensions: ["gif"] },
+	{ format: "svg", name: "SVG, as shapes", extensions: ["svg"] },
+];
+/** Obsidian shows none of these in a note, so they are only made next to the picture. */
+const COPIES: { format: CopyFormat; name: string }[] = [
+	{ format: "pdf", name: "PDF" },
+	{ format: "tiff", name: "TIFF, for printing" },
+	{ format: "ico", name: "ICO, for icons" },
+	{ format: "bmp", name: "BMP, for old apps" },
+	{ format: "jxl", name: "JPEG XL" },
 ];
 const SECTION = "image-station";
 
@@ -110,6 +120,13 @@ export class PictureMenus {
 				.setIcon("shrink")
 				.onClick(() => this.plugin.openOptimize([...new Set(pictures)])),
 		);
+		menu.addItem((item) =>
+			item
+				.setSection(SECTION)
+				.setTitle(`Make one PDF of ${countPictures(pictures.length)}`)
+				.setIcon("file-text")
+				.onClick(() => void this.plugin.copyAs([...new Set(pictures)], "pdf")),
+		);
 	}
 
 	private addSizeItem(menu: Menu, link: PictureLink): void {
@@ -129,26 +146,44 @@ export class PictureMenus {
 		add("View picture", "maximize", () => plugin.view(file));
 		add("Edit picture", "pencil", () => void openEditor(plugin, file));
 		add("Optimize picture", "shrink", () => void plugin.optimizeNow([file], plugin.settings.recipe));
+		const others = CONVERSIONS.filter(({ extensions }) => !extensions.includes(file.extension.toLowerCase()));
+		this.addSubmenu(
+			menu,
+			"Convert picture",
+			"replace",
+			others.map(({ format, name }) => ({
+				title: `To ${name}`,
+				action: () => void plugin.optimizeNow([file], this.conversion(format)),
+			})),
+		);
+		this.addSubmenu(
+			menu,
+			"Save a copy as",
+			"copy-plus",
+			COPIES.map(({ format, name }) => ({ title: name, action: () => void plugin.copyAs([file], format) })),
+		);
+	}
+
+	private addSubmenu(
+		menu: Menu,
+		title: string,
+		icon: string,
+		options: { title: string; action: () => void }[],
+	): void {
 		menu.addItem((item) => {
-			item.setSection(SECTION).setTitle("Convert picture").setIcon("replace");
+			item.setSection(SECTION).setTitle(title).setIcon(icon);
+			const fill = (target: Menu) => {
+				for (const option of options)
+					target.addItem((entry) => entry.setTitle(option.title).onClick(option.action));
+			};
 			// Submenus work everywhere but are missing from the published types.
 			const submenu = (item as typeof item & { setSubmenu?: () => Menu }).setSubmenu?.();
-			const fill = (target: Menu) => {
-				for (const { format, name, extensions } of CONVERSIONS) {
-					if (extensions.includes(file.extension.toLowerCase())) continue;
-					target.addItem((option) =>
-						option
-							.setTitle(`To ${name}`)
-							.onClick(() => void plugin.optimizeNow([file], this.conversion(format))),
-					);
-				}
-			};
 			if (submenu) fill(submenu);
 			else
 				item.onClick((event) => {
-					const options = new Menu();
-					fill(options);
-					if (event instanceof MouseEvent) options.showAtMouseEvent(event);
+					const list = new Menu();
+					fill(list);
+					if (event instanceof MouseEvent) list.showAtMouseEvent(event);
 				});
 		});
 	}

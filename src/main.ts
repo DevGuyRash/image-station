@@ -1,5 +1,6 @@
 import { type Menu, Notice, Plugin, TFile } from "obsidian";
 import type {
+	CopyFormat,
 	Display,
 	History,
 	ImageStationSettings,
@@ -13,7 +14,7 @@ import { createDisplay } from "./display/index";
 import { createEngine } from "./engine/index";
 import { DEFAULT_SETTINGS, readSettings } from "./settings";
 import { ViewModal } from "./ui/compare-modal";
-import { openEditor } from "./ui/editor-modal";
+import { openEditor } from "./ui/editor/modal";
 import { countPictures, describeChange, errorText, formatBytes } from "./ui/format";
 import { canRestore } from "./ui/history-tab";
 import { IncomingPictures } from "./ui/incoming";
@@ -174,6 +175,19 @@ export default class ImageStation extends Plugin {
 				`${formatBytes(before)} to ${formatBytes(after)}, ${describeChange(before, after)}.`,
 				runId,
 			);
+		} catch (error) {
+			void this.announce(errorText(error));
+		} finally {
+			working.hide();
+		}
+	}
+
+	/** A new file next to the picture, for use outside Obsidian. */
+	async copyAs(files: TFile[], format: CopyFormat): Promise<void> {
+		const working = new Notice("Making a copy", 0);
+		try {
+			const copy = await this.actions.copyAs(files, format);
+			void this.announce(`Saved a copy as ${copy.name}.`);
 		} catch (error) {
 			void this.announce(errorText(error));
 		} finally {

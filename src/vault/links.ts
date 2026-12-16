@@ -1,5 +1,5 @@
-export const picture =
-	/\.(?:avif|jpe?g|jfif|png|webp|svg|bmp|ico|gif|tiff?|heic|heif|jxl|psd|tga|qoi|p[bgpn]m|jp2|j2k|hdr|exr)$/i;
+import { PICTURE_NAME } from "../pictures";
+
 export interface Link {
 	from: number;
 	to: number;
@@ -48,8 +48,8 @@ export function links(text: string, canvas = false): Link[] {
 				? (!embed ||
 						/^(?:property|wiki)$/.test(kind) ||
 						/^https?:\/\/(?:[\w.-]+\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(target)) &&
-					!picture.test(target.split("?")[0]!)
-				: !picture.test(target) || /^[a-z]+:/i.test(target))
+					!PICTURE_NAME.test(target.split("?")[0]!)
+				: !PICTURE_NAME.test(target) || /^[a-z]+:/i.test(target))
 		)
 			return;
 		const from = start + value.indexOf(raw);
@@ -69,7 +69,7 @@ export function links(text: string, canvas = false): Link[] {
 			at.push(offset + raw.length);
 			if (m[1] === "text")
 				for (const link of links(value)) found.push({ ...link, from: at[link.from]!, to: at[link.to]! });
-			else if (picture.test(value))
+			else if (PICTURE_NAME.test(value))
 				found.push({ from: at[0]!, to: at.at(-1)!, raw: value, target: value, kind: "canvas", web: false });
 		}
 		return found;

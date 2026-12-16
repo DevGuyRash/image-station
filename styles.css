@@ -1637,6 +1637,14 @@
 	flex: 1;
 }
 
+.ims-view-bar {
+	display: flex;
+	flex: none;
+	gap: var(--size-4-2);
+	justify-content: center;
+	padding-top: var(--size-4-3);
+}
+
 .ims-wide-input {
 	width: min(22rem, 60vw);
 }
@@ -1669,79 +1677,189 @@
 
 /* picture editor */
 
-.ims-editor-tools {
+.modal.ims-editor {
+	--dialog-width: min(1500px, 96vw);
+	--dialog-height: 94vh;
+}
+
+.ims-editor .modal-content {
+	gap: var(--size-4-3);
+}
+
+.ims-editor-bar {
 	display: flex;
-	flex-wrap: wrap;
 	flex: none;
 	gap: var(--size-4-1);
 	align-items: center;
-	padding-bottom: var(--size-4-2);
 }
 
-.ims-editor-tools .clickable-icon {
+.ims-editor-bar .clickable-icon {
 	padding: var(--size-4-2);
 }
 
-.ims-editor-tools .clickable-icon.is-active {
+.ims-editor-bar .clickable-icon:disabled {
+	opacity: 0.35;
+}
+
+.ims-editor-bar .ims-editor-zoom {
+	min-width: 4.2em;
+	font-variant-numeric: tabular-nums;
+}
+
+.ims-editor-gap {
+	flex: 1;
+}
+
+.ims-editor-desk {
+	display: grid;
+	flex: 1;
+	grid-template-columns: auto minmax(0, 1fr) 19rem;
+	grid-template-rows: minmax(0, 1fr);
+	gap: var(--size-4-3);
+	min-height: 0;
+}
+
+/* Tools, in groups: look, change the picture, draw on it, finish it. */
+.ims-editor-rail {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	padding: 2px;
+	overflow: auto;
+}
+
+.ims-rail-group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ims-rail-group + .ims-rail-group {
+	padding-top: var(--size-4-2);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.ims-editor .ims-rail-tool {
+	display: flex;
+	flex: none;
+	gap: var(--size-4-2);
+	align-items: center;
+	justify-content: flex-start;
+	height: auto;
+	padding: var(--size-4-1) var(--size-4-3) var(--size-4-1) var(--size-4-2);
+	border: 1px solid transparent;
+	border-radius: var(--radius-m);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+}
+
+.ims-editor .ims-rail-tool:hover {
+	background: var(--background-modifier-hover);
+}
+
+.ims-editor .ims-rail-tool.is-chosen {
+	border-color: var(--interactive-accent);
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
 }
 
-.ims-editor-tools .clickable-icon:disabled {
-	opacity: 0.35;
+.ims-editor .ims-rail-tool.is-chosen .ims-icon {
+	background: transparent;
+	color: inherit;
 }
 
-.ims-editor-gap {
-	width: 1px;
-	height: 1.6em;
-	margin: 0 var(--size-4-2);
-	background: var(--background-modifier-border);
-}
-
+/* The board: everything on it is placed in its pixels. */
 .ims-editor-board {
-	display: grid;
-	flex: 1;
-	place-items: center;
+	position: relative;
+	min-width: 0;
 	min-height: 0;
 	border-radius: var(--radius-m);
 	background: var(--background-secondary);
-	overflow: hidden;
-}
-
-.ims-editor-frame {
-	position: relative;
-	width: var(--ims-width);
-	height: var(--ims-height);
-	background: repeating-conic-gradient(var(--background-modifier-border) 0 25%, transparent 0 50%) 0 0 / 20px 20px;
 	cursor: crosshair;
+	overflow: hidden;
 	touch-action: none;
+	user-select: none;
 }
 
-.ims-editor-frame canvas {
-	display: block;
-	width: 100%;
-	height: 100%;
+.ims-editor-board:focus {
+	outline: none;
 }
 
-.ims-crop {
+.ims-editor-board[data-tool="move"],
+.ims-editor-board[data-tool="light"],
+.ims-editor-board[data-tool="border"],
+.ims-editor-board[data-tool="size"],
+.ims-editor-board.is-panning {
+	cursor: grab;
+}
+
+.ims-editor-board[data-tool="text"] {
+	cursor: text;
+}
+
+.ims-editor-paper,
+.ims-editor-canvas,
+.ims-crop,
+.ims-mark-box {
 	position: absolute;
 	top: var(--ims-top);
 	left: var(--ims-left);
 	width: var(--ims-width);
 	height: var(--ims-height);
+}
+
+.ims-editor-paper {
+	background: repeating-conic-gradient(var(--background-modifier-border) 0 25%, transparent 0 50%) 0 0 / 20px 20px;
+}
+
+.ims-editor-canvas.is-magnified {
+	image-rendering: pixelated;
+}
+
+.ims-editor-message {
+	position: absolute;
+	bottom: var(--size-4-3);
+	left: 50%;
+	padding: var(--size-4-1) var(--size-4-3);
+	border-radius: var(--radius-l);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-small);
+	transform: translateX(-50%);
+	pointer-events: none;
+}
+
+.ims-crop {
 	outline: 2px solid #ffffff;
 	box-shadow: 0 0 0 200vmax hsl(0 0% 0% / 55%);
 	cursor: move;
 }
 
-.ims-crop-handle {
+/* Thirds, to place what matters and to see whether the horizon is level. */
+.ims-crop::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background:
+		linear-gradient(hsl(0 0% 100% / 35%), hsl(0 0% 100% / 35%)) 33.33% 0 / 1px 100% no-repeat,
+		linear-gradient(hsl(0 0% 100% / 35%), hsl(0 0% 100% / 35%)) 66.67% 0 / 1px 100% no-repeat,
+		linear-gradient(hsl(0 0% 100% / 35%), hsl(0 0% 100% / 35%)) 0 33.33% / 100% 1px no-repeat,
+		linear-gradient(hsl(0 0% 100% / 35%), hsl(0 0% 100% / 35%)) 0 66.67% / 100% 1px no-repeat;
+	pointer-events: none;
+}
+
+.ims-crop-handle,
+.ims-mark-handle {
 	position: absolute;
 	width: 28px;
 	height: 28px;
 	transform: translate(-50%, -50%);
 }
 
-.ims-crop-handle::after {
+.ims-crop-handle::after,
+.ims-mark-handle::after {
 	content: "";
 	position: absolute;
 	inset: 8px;
@@ -1750,85 +1868,221 @@
 	box-shadow: 0 0 0 1px hsl(0 0% 0% / 50%);
 }
 
-.ims-crop-handle.is-nw {
+.ims-crop-handle:is(.is-nw, .is-n, .is-ne) {
 	top: 0;
-	left: 0;
-	cursor: nwse-resize;
 }
 
-.ims-crop-handle.is-n {
-	top: 0;
+.ims-crop-handle:is(.is-e, .is-w) {
+	top: 50%;
+	cursor: ew-resize;
+}
+
+.ims-crop-handle:is(.is-sw, .is-s, .is-se) {
+	top: 100%;
+}
+
+.ims-crop-handle:is(.is-nw, .is-w, .is-sw) {
+	left: 0;
+}
+
+.ims-crop-handle:is(.is-n, .is-s) {
 	left: 50%;
 	cursor: ns-resize;
 }
 
-.ims-crop-handle.is-ne {
-	top: 0;
+.ims-crop-handle:is(.is-ne, .is-e, .is-se) {
 	left: 100%;
-	cursor: nesw-resize;
 }
 
-.ims-crop-handle.is-e {
-	top: 50%;
-	left: 100%;
-	cursor: ew-resize;
-}
-
-.ims-crop-handle.is-se {
-	top: 100%;
-	left: 100%;
+.ims-crop-handle:is(.is-nw, .is-se) {
 	cursor: nwse-resize;
 }
 
-.ims-crop-handle.is-s {
-	top: 100%;
-	left: 50%;
-	cursor: ns-resize;
-}
-
-.ims-crop-handle.is-sw {
-	top: 100%;
-	left: 0;
+.ims-crop-handle:is(.is-ne, .is-sw) {
 	cursor: nesw-resize;
 }
 
-.ims-crop-handle.is-w {
-	top: 50%;
-	left: 0;
-	cursor: ew-resize;
+.ims-mark-box {
+	outline: 1.5px dashed var(--interactive-accent);
+	outline-offset: 3px;
+	cursor: move;
 }
 
-.ims-editor-options,
-.ims-editor-buttons {
+.ims-mark-handle {
+	top: var(--ims-top);
+	left: var(--ims-left);
+	cursor: pointer;
+}
+
+.ims-mark-handle::after {
+	background: var(--interactive-accent);
+	box-shadow: 0 0 0 2px #ffffff;
+}
+
+.ims-editor-board .ims-editor-text {
+	position: absolute;
+	top: var(--ims-top);
+	left: var(--ims-left);
+	width: var(--ims-width);
+	min-width: 3rem;
+	height: var(--ims-height);
+	min-height: 0;
+	padding: var(--ims-pad);
+	border: none;
+	border-radius: var(--radius-s);
+	outline: 1.5px dashed var(--interactive-accent);
+	outline-offset: 3px;
+	background: hsl(0 0% 50% / 25%);
+	box-shadow: none;
+	color: var(--ims-swatch);
+	font: 600 var(--ims-letters) / 1.25 sans-serif;
+	white-space: pre;
+	overflow: hidden;
+	resize: none;
+	user-select: text;
+}
+
+.ims-editor-board .ims-editor-text[data-look="label"] {
+	background: var(--ims-swatch);
+	color: #ffffff;
+	mix-blend-mode: normal;
+}
+
+/* Options of the chosen tool. */
+.ims-editor-panel {
 	display: flex;
-	flex-wrap: wrap;
-	flex: none;
+	flex-direction: column;
 	gap: var(--size-4-3);
-	align-items: center;
-	min-height: calc(var(--input-height) + var(--size-4-4));
-	padding-top: var(--size-4-3);
+	min-height: 0;
+	padding: 2px var(--size-4-2) var(--size-4-2) 2px;
+	overflow: hidden auto;
 }
 
-.ims-editor-buttons {
-	justify-content: flex-end;
-}
-
-.ims-editor-buttons .ims-row-note {
-	margin-right: auto;
-}
-
-.ims-editor-slider {
+.ims-panel-head {
 	display: flex;
 	gap: var(--size-4-2);
 	align-items: center;
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-semibold);
+}
+
+.ims-panel-hint {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	line-height: var(--line-height-tight);
+}
+
+.ims-panel-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	padding: var(--size-4-3);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary-alt);
+}
+
+.ims-panel-title {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+}
+
+.ims-panel-row,
+.ims-panel-section.ims-panel-row {
+	display: flex;
+	flex-flow: row wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+}
+
+.ims-panel-pairs {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--size-4-2);
+}
+
+.ims-slider {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ims-slider input[type="range"] {
+	width: 100%;
+}
+
+.ims-slider-head {
+	display: flex;
+	gap: var(--size-4-2);
+	justify-content: space-between;
+	font-size: var(--font-ui-small);
+}
+
+.ims-slider-value {
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+
+.ims-slider.is-changed .ims-slider-value {
+	color: var(--text-accent);
+	font-weight: var(--font-semibold);
+}
+
+.ims-looks {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--size-4-2);
+}
+
+.ims-editor .ims-look {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-1);
+	align-items: center;
+	height: auto;
+	padding: var(--size-4-1);
+	border: 2px solid transparent;
+	border-radius: var(--radius-m);
+	background: transparent;
+	box-shadow: none;
+	font-size: var(--font-ui-smaller);
+	line-height: var(--line-height-tight);
+	white-space: normal;
+}
+
+.ims-editor .ims-look:hover {
+	background: var(--background-modifier-hover);
+}
+
+.ims-editor .ims-look.is-chosen {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+	font-weight: var(--font-semibold);
+}
+
+.ims-look-picture {
+	width: 100%;
+	height: 3.4rem;
+	border-radius: var(--radius-s);
+	overflow: hidden;
+}
+
+.ims-look-picture canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }
 
 .ims-swatches {
 	display: flex;
+	flex-wrap: wrap;
 	gap: var(--size-4-2);
 }
 
-.ims-editor .ims-swatch {
+.ims-editor .ims-swatch,
+.ims-swatch-own {
 	width: 28px;
 	height: 28px;
 	padding: 0;
@@ -1838,9 +2092,162 @@
 	box-shadow: none;
 }
 
-.ims-editor .ims-swatch.is-chosen {
+.ims-editor .ims-swatch.is-clear {
+	background: repeating-conic-gradient(var(--background-modifier-border-hover) 0 25%, transparent 0 50%) 0 0 / 10px
+		10px;
+}
+
+.ims-swatch-own {
+	background: conic-gradient(#e5484d, #ffb224, #30a46c, #0091ff, #8e4ec6, #e5484d);
+	overflow: hidden;
+}
+
+.ims-swatch-own input[type="color"] {
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.ims-editor :is(.ims-swatch, .ims-swatch-own).is-chosen {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
+}
+
+.ims-size-fields {
+	display: flex;
+	gap: var(--size-4-3);
+}
+
+.ims-size-fields label {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	font-size: var(--font-ui-small);
+}
+
+.ims-size-fields input {
+	width: 100%;
+}
+
+.ims-editor-footer {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	gap: var(--size-4-2) var(--size-4-4);
+	align-items: center;
+	justify-content: space-between;
+	padding-top: var(--size-4-3);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.ims-editor-save-as,
+.ims-editor-weight,
+.ims-editor-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+}
+
+.ims-editor-save-as > span {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.ims-editor-weight {
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+}
+
+/* On a phone the picture comes first, then the options, then the tools within reach of a thumb. */
+@media (width < 52rem) {
+	.modal.ims-editor {
+		--dialog-width: 100vw;
+		--dialog-height: 100%;
+	}
+
+	.ims-editor-desk {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(30vh, 1fr) minmax(0, auto) auto;
+		gap: var(--size-4-2);
+	}
+
+	.ims-editor .modal-content {
+		gap: var(--size-4-2);
+	}
+
+	.ims-editor .ims-panel-head,
+	.ims-editor-save-as > span {
+		display: none;
+	}
+
+	.ims-editor-board {
+		order: 1;
+	}
+
+	.ims-editor-panel {
+		order: 2;
+		max-height: 26vh;
+	}
+
+	.ims-editor-rail {
+		order: 3;
+		flex-direction: row;
+		scrollbar-width: none;
+	}
+
+	.ims-rail-group {
+		flex-direction: row;
+	}
+
+	.ims-rail-group + .ims-rail-group {
+		padding-top: 0;
+		padding-left: var(--size-4-2);
+		border-top: none;
+		border-left: 1px solid var(--background-modifier-border);
+	}
+
+	.ims-editor .ims-rail-tool {
+		flex-direction: column;
+		gap: 2px;
+		min-width: 4.2rem;
+		padding: var(--size-4-1);
+		font-size: var(--font-ui-smaller);
+	}
+
+	.ims-editor-footer {
+		padding-top: var(--size-4-2);
+	}
+
+	/* One line whatever it says, or the tools would jump away from a thumb about to land on them. */
+	.ims-editor-save-as,
+	.ims-editor-weight {
+		flex-wrap: nowrap;
+		white-space: nowrap;
+	}
+
+	.ims-editor-weight .ims-change {
+		display: none;
+	}
+
+	.ims-editor-buttons {
+		flex: 1;
+	}
+
+	.ims-editor-buttons .ims-action {
+		flex: 1;
+	}
+
+	.ims-looks {
+		display: flex;
+		overflow-x: auto;
+	}
+
+	.ims-editor .ims-look {
+		flex: 0 0 5.2rem;
+	}
 }
 
 /* narrow panes, sidebars and phones */

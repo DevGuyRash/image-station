@@ -1,7 +1,6 @@
 import { TFile, TFolder, type App, type TAbstractFile } from "obsidian";
 import type { IncomingPicture, Library } from "../contracts";
-
-const PICTURE_NAME = /\.(png|jpe?g|webp|avif|gif|svg|bmp|ico|tiff?|heic|heif)$/i;
+import { PICTURE_NAME } from "../pictures";
 
 function looksLikePicture(file: File): boolean {
 	return file.type.startsWith("image/") || PICTURE_NAME.test(file.name);

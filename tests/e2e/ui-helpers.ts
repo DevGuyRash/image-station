@@ -151,7 +151,7 @@ async function standStill(element: ReturnType<typeof $>): Promise<void> {
 
 export async function openEditor(path: string): Promise<void> {
 	await withPlugin((plugin, target) => plugin.edit(plugin.app.vault.getFileByPath(target)!), path);
-	const canvas = $(".ims-editor-frame canvas");
+	const canvas = $(".ims-editor-canvas");
 	await canvas.waitForDisplayed();
 	await standStill(canvas);
 }

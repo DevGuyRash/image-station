@@ -22,7 +22,8 @@ import { covers } from "../recipe";
 import { whyUnchanged } from "../words";
 import { Ledger } from "./history";
 import { Catalog, hash, message, pool } from "./library";
-import { folder, join, decode, picture } from "./links";
+import { PICTURE_NAME } from "../pictures";
+import { folder, join, decode } from "./links";
 import { Names, namePattern, replaceExtension } from "./names";
 
 export interface VaultServices {
@@ -262,7 +263,7 @@ export function createVaultServices(plugin: Plugin, engine: PictureEngine, setti
 		let name = input.name.split(/[\\/]/).pop()!,
 			bytes = original,
 			technique = "Saved as it was";
-		if (!picture.test(name)) throw new Error("Choose a picture with a supported file name.");
+		if (!PICTURE_NAME.test(name)) throw new Error("Choose a picture with a supported file name.");
 		let applied: Recipe | undefined;
 		if (recipe)
 			try {

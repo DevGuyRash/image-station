@@ -1,4 +1,4 @@
-import { Menu, Notice, setIcon, setTooltip, type Setting } from "obsidian";
+import { Menu, Notice, setIcon, setTooltip, type Setting, type TooltipPlacement } from "obsidian";
 import { describeChange, formatBytes } from "./format";
 
 /** One of Obsidian's palette colours, so a theme decides what each looks like. */
@@ -8,9 +8,14 @@ export type Tone = "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "pu
  * Says what something does when the pointer rests on it. The name comes first because the same text is what a screen
  * reader announces.
  */
-export function tip(element: HTMLElement, detail: string, name = element.getText()): void {
+export function tip(
+	element: HTMLElement,
+	detail: string,
+	name = element.getText(),
+	placement: TooltipPlacement = "top",
+): void {
 	setTooltip(element, name ? `${name}\n${detail}` : detail, {
-		placement: "top",
+		placement,
 		classes: name ? ["ims-tip", "has-name"] : ["ims-tip"],
 	});
 }
@@ -188,6 +193,10 @@ const KINDS: Record<string, { name: string; tone: Tone }> = {
 	avif: { name: "AVIF", tone: "purple" },
 	gif: { name: "GIF", tone: "pink" },
 	svg: { name: "SVG", tone: "orange" },
+	jxl: { name: "JPEG XL", tone: "green" },
+	psd: { name: "Photoshop", tone: "blue" },
+	tif: { name: "TIFF", tone: "faint" },
+	jfif: { name: "JPEG", tone: "yellow" },
 };
 
 /** The file type, always in the same colour. */

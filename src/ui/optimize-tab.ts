@@ -149,7 +149,7 @@ export class OptimizeTab extends Component {
 			type: "file",
 			attr: {
 				multiple: "true",
-				accept: "image/*,.heic,.heif,.tif,.tiff",
+				accept: "image/*,.heic,.heif,.tif,.tiff,.jxl,.psd,.tga,.qoi,.pbm,.pgm,.ppm,.pnm,.jp2,.j2k,.hdr,.exr",
 				"aria-label": "Pictures from this device",
 			},
 		});

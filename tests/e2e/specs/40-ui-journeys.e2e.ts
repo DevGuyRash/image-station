@@ -335,9 +335,9 @@ describe("the station", () => {
 			await plugin.actions.rename([{ file, newPath: "secret.png" }]);
 		});
 		await openEditor("secret.png");
-		await $('.ims-editor-tools [aria-label^="Cover up"]').click();
+		await $('.ims-rail-tool[data-tool="cover"]').click();
 		await $('.ims-swatch[aria-label="Black"]').click();
-		const frame = $(".ims-editor-frame");
+		const frame = $(".ims-editor-canvas");
 		await browser
 			.action("pointer")
 			.move({ origin: frame, x: -80, y: -80 })

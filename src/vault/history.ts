@@ -6,7 +6,8 @@ import type { History, RestoreResult, RunAction, SettingsSource } from "../contr
 import { hash, message, noteType, type Catalog } from "./library";
 import { carry, inverse, patchNotes, replaceIn } from "./changes";
 import type { Change, Entry, Patch, RecordRun, Replacement } from "./changes";
-import { picture, folder, join, relativePath } from "./links";
+import { PICTURE_NAME } from "../pictures";
+import { folder, join, relativePath } from "./links";
 
 const root = ".image-station";
 const pending = root + "/pending.json";
@@ -31,7 +32,10 @@ interface Journal {
 	patches: Patch[];
 }
 function checkPath(path: string) {
-	if (!picture.test(path) || path.split("/").some((part) => !part || part.startsWith(".") || part.includes("\\")))
+	if (
+		!PICTURE_NAME.test(path) ||
+		path.split("/").some((part) => !part || part.startsWith(".") || part.includes("\\"))
+	)
 		throw new Error("Choose a valid picture path inside the vault.");
 }
 function parseRun(text: string): RecordRun {
@@ -103,7 +107,7 @@ export class Ledger implements History {
 				const to = file.path;
 				if (file instanceof TFile) {
 					if (this.internalMoves.has(file) || /^Image Station [a-f\d-]{36}-\d+\./.test(file.name)) return;
-					if (!picture.test(to) && !noteType.test(file.extension)) return;
+					if (!PICTURE_NAME.test(to) && !noteType.test(file.extension)) return;
 				}
 				// A folder brings an event for everything in it, and one pass over the records serves them all.
 				this.moves.push({ from, to, folder: !(file instanceof TFile) });
@@ -144,7 +148,7 @@ export class Ledger implements History {
 				item.originalPath = inFolders(start);
 				if (from !== null) {
 					const to = earlier.get(from + "\n" + item.after) ?? files.get(from);
-					item.currentPath = to && picture.test(to) ? to : inFolders(from);
+					item.currentPath = to && PICTURE_NAME.test(to) ? to : inFolders(from);
 					// Undo belongs where the picture is now.
 					if (run.action !== "merge" && folder(from) === folder(start))
 						item.originalPath = join(folder(item.currentPath), start.split("/").pop()!);
