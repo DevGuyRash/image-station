@@ -134,7 +134,6 @@ describe("choosing what happens to pictures", () => {
 		await createPicture("b.png", 300, 200, 2);
 		await optimizeAll();
 		await choose("webp");
-		await choose("webp");
 		await choose("number");
 		await choose("one");
 		await browser.execute(() => {
@@ -415,7 +414,6 @@ describe("choosing what happens to pictures", () => {
 		await choose("every-pixel");
 		await expect($(".notice")).toHaveText(expect.stringContaining("Pick WebP or PNG"));
 		await expect(choice("highest")).toHaveAttribute("aria-pressed", "true");
-		await choose("webp");
 		await choose("number");
 		await expect($('.ims-group input[type="range"]')).toBeDisplayed();
 	});
