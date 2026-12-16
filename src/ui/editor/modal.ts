@@ -19,7 +19,7 @@ import {
 } from "./geometry";
 import { draggedCrop, movedCrop } from "./crop";
 import { boundsOfMark, moveMark, textSize, touches, type Mark, type TextMark } from "./marks";
-import { Painter, type Frame } from "./painter";
+import { Painter } from "./painter";
 import { markSize, renderPanel, type Desk } from "./panel";
 import { SaveBar } from "./save-bar";
 import {
@@ -28,18 +28,17 @@ import {
 	nextStep,
 	page,
 	settled,
-	viewSize,
 	viewTurn,
 	withMark,
 	withoutMark,
 	type EditState,
 } from "./state";
 import { COLORS, CROPS, isDrawing, TOOLS, type Style, type Tool } from "./tools";
+import { Viewport } from "./viewport";
 
 const CROP_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 const CORNER_HANDLES = ["nw", "ne", "se", "sw"] as const;
 type Corner = (typeof CORNER_HANDLES)[number];
-const ROOM = 20;
 
 /** Kept while Obsidian runs, so that a series of pictures is marked the same way. */
 let lastStyle: Style = {
@@ -115,15 +114,12 @@ class EditorModal extends Modal {
 	private saveBar!: SaveBar;
 	private observer: ResizeObserver | null = null;
 
-	/** View: board pixels per picture pixel, and how far the middle has been moved. */
-	private scale = 1;
-	private offset: Point = { x: 0, y: 0 };
-	private fitted = true;
+	private view!: Viewport;
 	private painting = 0;
 	private pointers = new Map<number, Point>();
 	private drag: Drag | null = null;
 	private spaceHeld = false;
-	private typing: { finish(keep: boolean): void } | null = null;
+	private typing: { finish(keep: boolean): void; place(): void } | null = null;
 
 	private nextId = 1;
 	private leaving = false;
@@ -152,6 +148,7 @@ class EditorModal extends Modal {
 			attr: { role: "toolbar", "aria-label": "Editing tools", "aria-orientation": "vertical" },
 		});
 		this.board = desk.createDiv({ cls: "ims-editor-board", attr: { tabindex: "-1" } });
+		this.view = new Viewport(this.board, () => ({ state: this.state, region: this.region }));
 		this.paper = this.board.createDiv({ cls: "ims-editor-paper" });
 		this.canvas = this.board.createEl("canvas", { cls: "ims-editor-canvas" });
 		this.cropBox = this.board.createDiv({ cls: "ims-crop" });
@@ -176,12 +173,15 @@ class EditorModal extends Modal {
 			"wheel",
 			(event) => {
 				event.preventDefault();
-				this.zoomTo(this.scale * Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002)), this.onBoard(event));
+				this.zoomTo(
+					this.view.scale * Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002)),
+					this.onBoard(event),
+				);
 			},
 			{ passive: false },
 		);
 		this.observer = new ResizeObserver(() => {
-			if (this.fitted) this.fit();
+			if (this.view.fitted) this.fit();
 			else this.repaint();
 		});
 		this.observer.observe(this.board);
@@ -247,7 +247,7 @@ class EditorModal extends Modal {
 		this.undoButton.disabled = !this.past.length;
 		this.redoButton.disabled = !this.future.length;
 		this.renderPanel();
-		if (this.fitted) this.fit();
+		if (this.view.fitted) this.fit();
 		else this.repaint();
 		this.saveBar.update(this.state, this.past.length > 0);
 	}
@@ -269,7 +269,7 @@ class EditorModal extends Modal {
 		this.selectedId = null;
 		this.showTool();
 		this.renderPanel();
-		if (this.fitted) this.fit();
+		if (this.view.fitted) this.fit();
 		else this.repaint();
 	}
 
@@ -283,7 +283,7 @@ class EditorModal extends Modal {
 		const { thickness, ...look } = change;
 		const known = Object.fromEntries(Object.entries(look).filter(([key]) => key in selected));
 		const size = thickness === undefined ? selected.size : markSize(thickness, this.size);
-		this.commit(withMark(this.state, { ...selected, ...known, size } as Mark));
+		this.commit(withMark(this.state, { ...selected, ...known, size }));
 	}
 
 	private remove(): void {
@@ -357,47 +357,13 @@ class EditorModal extends Modal {
 	}
 
 	private fit(): void {
-		const { width, height } = viewSize(this.state, this.region);
-		const room = { width: this.board.clientWidth - 2 * ROOM, height: this.board.clientHeight - 2 * ROOM };
-		this.fitted = true;
-		this.offset = { x: 0, y: 0 };
-		// An icon would be too small to work on at its real size.
-		const enough = Math.max(1, 400 / Math.max(width, height));
-		this.scale = Math.max(0.001, Math.min(room.width / width, room.height / height, enough));
+		this.view.fit();
 		this.repaint();
 	}
 
-	/** Keeps whatever is under `at` in place while the scale changes. */
-	private zoomTo(scale: number, at: Point = this.middle): void {
-		const next = Math.min(Math.max(scale, 0.02), 16);
-		const ratio = next / this.scale;
-		const from = { x: at.x - this.middle.x, y: at.y - this.middle.y };
-		this.offset = { x: from.x - (from.x - this.offset.x) * ratio, y: from.y - (from.y - this.offset.y) * ratio };
-		this.scale = next;
-		this.fitted = false;
+	private zoomTo(scale: number, at?: Point): void {
+		this.view.zoomTo(scale, at);
 		this.repaint();
-	}
-
-	private get middle(): Point {
-		return { x: this.board.clientWidth / 2, y: this.board.clientHeight / 2 };
-	}
-
-	private toView(point: Point): Point {
-		const { region, middle, offset, scale } = this;
-		const { x, y } = apply(viewTurn(this.state), {
-			x: point.x - region.x - region.width / 2,
-			y: point.y - region.y - region.height / 2,
-		});
-		return { x: x * scale + middle.x + offset.x, y: y * scale + middle.y + offset.y };
-	}
-
-	private toPicture(point: Point): Point {
-		const { region, middle, offset, scale } = this;
-		const { x, y } = apply(inverse(viewTurn(this.state)), {
-			x: (point.x - middle.x - offset.x) / scale,
-			y: (point.y - middle.y - offset.y) / scale,
-		});
-		return { x: x + region.x + region.width / 2, y: y + region.y + region.height / 2 };
 	}
 
 	private onBoard(event: MouseEvent): Point {
@@ -405,38 +371,23 @@ class EditorModal extends Modal {
 		return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
 	}
 
-	/** The part of the picture on screen, so that a large photo stays sharp and quick when zoomed in. */
-	private get frame(): Frame | null {
-		const { clientWidth: width, clientHeight: height } = this.board;
-		const seen = around(cornersOf({ x: 0, y: 0, width, height }).map((corner) => this.toPicture(corner)));
-		const { region } = this;
-		const left = Math.max(region.x, Math.floor(seen.x));
-		const top = Math.max(region.y, Math.floor(seen.y));
-		const right = Math.min(region.x + region.width, Math.ceil(seen.x + seen.width));
-		const bottom = Math.min(region.y + region.height, Math.ceil(seen.y + seen.height));
-		if (right <= left || bottom <= top) return null;
-		return {
-			region: { x: left, y: top, width: right - left, height: bottom - top },
-			scale: Math.min(1, this.scale * (window.devicePixelRatio || 1)),
-		};
-	}
-
 	private repaint(): void {
 		window.cancelAnimationFrame(this.painting);
 		this.painting = window.requestAnimationFrame(() => {
-			if (this.board.clientWidth < 2 * ROOM || this.board.clientHeight < 2 * ROOM) return;
-			const { frame } = this;
+			if (!this.view.usable) return;
+			const { frame, scale } = this.view;
 			const state = this.comparing ? this.untouched : this.state;
 			this.canvas.toggleClass("ims-hidden", !frame);
 			const cropping = this.tool === "crop" && !this.comparing;
 			if (frame && this.painter.paint(this.canvas, state, frame, cropping, () => this.repaint()))
 				this.put(this.canvas, frame.region);
 			this.put(this.paper, this.region);
-			this.canvas.toggleClass("is-magnified", this.scale >= 3);
+			this.canvas.toggleClass("is-magnified", scale >= 3);
 			this.cropBox.toggleClass("ims-hidden", !cropping);
 			if (cropping) this.put(this.cropBox, this.state.crop);
 			this.paintSelection();
-			this.zoomLabel.setText(`${Math.round(this.scale * 100)}%`);
+			this.zoomLabel.setText(`${Math.round(scale * 100)}%`);
+			this.typing?.place();
 		});
 	}
 
@@ -447,7 +398,7 @@ class EditorModal extends Modal {
 	}
 
 	private put(element: HTMLElement, region: Box): void {
-		const box = around(cornersOf(region).map((corner) => this.toView(corner)));
+		const box = this.view.place(region);
 		element.setCssProps({
 			"--ims-left": `${box.x}px`,
 			"--ims-top": `${box.y}px`,
@@ -463,7 +414,7 @@ class EditorModal extends Modal {
 		if (!selected) return;
 		const bounds = boundsOfMark(selected);
 		this.put(this.markBox, bounds);
-		const origin = around(cornersOf(bounds).map((corner) => this.toView(corner)));
+		const origin = this.view.place(bounds);
 		const handles: [string, Point][] =
 			selected.tool === "arrow"
 				? [
@@ -477,7 +428,7 @@ class EditorModal extends Modal {
 		handles.forEach(([name, at], index) => {
 			const element =
 				(this.markBox.children[index] as HTMLElement | undefined) ?? this.markBox.createDiv("ims-mark-handle");
-			const { x, y } = this.toView(at);
+			const { x, y } = this.view.toView(at);
 			element.setAttribute("data-handle", name);
 			element.setCssProps({ "--ims-left": `${x - origin.x}px`, "--ims-top": `${y - origin.y}px` });
 		});
@@ -528,12 +479,12 @@ class EditorModal extends Modal {
 	}
 
 	private startDrag(event: PointerEvent, at: Point): Drag | null {
-		const point = this.toPicture(at);
+		const point = this.view.toPicture(at);
 		const handle = (event.target as HTMLElement).getAttribute("data-handle");
 		const { selected, tool } = this;
 		if (tool === "crop") return this.dragCrop(event, point, handle);
 		if (selected && handle) return this.dragHandle(selected, handle);
-		const slack = (event.pointerType === "touch" ? 14 : 5) / this.scale;
+		const slack = (event.pointerType === "touch" ? 14 : 5) / this.view.scale;
 		if (selected && touches(selected, point, slack)) return this.dragMark(selected, point);
 		if (tool === "move") {
 			const found = [...this.state.marks].reverse().find((mark) => touches(mark, point, slack));
@@ -579,7 +530,7 @@ class EditorModal extends Modal {
 		const before = this.state;
 		const points = [start];
 		const next = (event: PointerEvent) => {
-			const to = this.toPicture(this.onBoard(event));
+			const to = this.view.toPicture(this.onBoard(event));
 			points.push(to);
 			return withMark(before, make(to, [...points], event.shiftKey));
 		};
@@ -599,7 +550,7 @@ class EditorModal extends Modal {
 
 	private change(make: (point: Point, event: PointerEvent) => EditState): Drag {
 		const before = this.state;
-		const next = (event: PointerEvent) => make(this.toPicture(this.onBoard(event)), event);
+		const next = (event: PointerEvent) => make(this.view.toPicture(this.onBoard(event)), event);
 		return {
 			move: (event) => this.show(next(event)),
 			end: (event, moved) => moved && this.commit(next(event), before),
@@ -628,12 +579,12 @@ class EditorModal extends Modal {
 	}
 
 	private pan(at: Point): Drag {
-		const start = { x: at.x - this.offset.x, y: at.y - this.offset.y };
+		let last = at;
 		return {
 			move: (event) => {
-				const { x, y } = this.onBoard(event);
-				this.offset = { x: x - start.x, y: y - start.y };
-				this.fitted = false;
+				const next = this.onBoard(event);
+				this.view.moveBy({ x: next.x - last.x, y: next.y - last.y });
+				last = next;
 				this.repaint();
 			},
 			end: () => undefined,
@@ -651,11 +602,8 @@ class EditorModal extends Modal {
 			move: () => {
 				if (this.pointers.size !== 2) return;
 				const next = read();
-				this.offset = {
-					x: this.offset.x + next.at.x - last.at.x,
-					y: this.offset.y + next.at.y - last.at.y,
-				};
-				this.zoomTo((this.scale * next.apart) / Math.max(1, last.apart), next.at);
+				this.view.moveBy({ x: next.at.x - last.at.x, y: next.at.y - last.at.y });
+				this.zoomTo((this.view.scale * next.apart) / Math.max(1, last.apart), next.at);
 				last = next;
 			},
 			end: () => undefined,
@@ -682,10 +630,10 @@ class EditorModal extends Modal {
 	// ------------------------------------------------------------ text
 
 	private onDoubleClick(event: MouseEvent): void {
-		const point = this.toPicture(this.onBoard(event));
+		const point = this.view.toPicture(this.onBoard(event));
 		const found = [...this.state.marks]
 			.reverse()
-			.find((mark) => mark.tool === "text" && touches(mark, point, 4 / this.scale));
+			.find((mark) => mark.tool === "text" && touches(mark, point, 4 / this.view.scale));
 		if (found?.tool === "text") this.write(found);
 	}
 
@@ -701,16 +649,16 @@ class EditorModal extends Modal {
 		});
 		area.value = mark.text;
 		const place = () => {
-			const at = this.toView(mark.at);
+			const at = this.view.toView(mark.at);
 			const { width, height } = textSize({ ...mark, text: area.value || "Type here" });
 			const pad = textSize({ ...mark, text: "" }).pad;
 			area.setCssProps({
 				"--ims-left": `${at.x}px`,
 				"--ims-top": `${at.y}px`,
-				"--ims-width": `${(width + mark.size * 4) * this.scale}px`,
-				"--ims-height": `${height * this.scale}px`,
-				"--ims-pad": `${pad * this.scale}px`,
-				"--ims-letters": `${Math.max(mark.size * 6 * this.scale, 1)}px`,
+				"--ims-width": `${(width + mark.size * 4) * this.view.scale}px`,
+				"--ims-height": `${height * this.view.scale}px`,
+				"--ims-pad": `${pad * this.view.scale}px`,
+				"--ims-letters": `${Math.max(mark.size * 6 * this.view.scale, 1)}px`,
 				"--ims-swatch": mark.color,
 			});
 		};
@@ -727,7 +675,7 @@ class EditorModal extends Modal {
 			if (text.trim()) this.selectedId = mark.id;
 			this.commit(text.trim() ? withMark(before, { ...mark, text }) : withoutMark(before, mark.id), before);
 		};
-		const typing = { finish };
+		const typing = { finish, place };
 		this.typing = typing;
 		area.addEventListener("input", place);
 		area.addEventListener("blur", () => finish(true));
@@ -851,12 +799,14 @@ class EditorModal extends Modal {
 			compare.addEventListener(name, () => original(false));
 		compare.addEventListener("keydown", (event) => ["Enter", " "].includes(event.key) && original(true));
 		bar.createDiv({ cls: "ims-editor-gap" });
-		button("minus", "Zoom out", "Shows more of the picture.", () => this.zoomTo(this.scale / 1.5));
+		button("minus", "Zoom out", "Shows more of the picture.", () => this.zoomTo(this.view.scale / 1.5));
 		this.zoomLabel = button("maximize", "Zoom", "Switches between the whole picture and its real size.", () =>
-			this.fitted ? this.zoomTo(1) : this.fit(),
+			this.view.fitted ? this.zoomTo(1) : this.fit(),
 		);
 		this.zoomLabel.addClass("ims-editor-zoom");
-		button("plus", "Zoom in", "Shows it larger. Scrolling does the same.", () => this.zoomTo(this.scale * 1.5));
+		button("plus", "Zoom in", "Shows it larger. Scrolling does the same.", () =>
+			this.zoomTo(this.view.scale * 1.5),
+		);
 	}
 
 	private renderRail(): void {

@@ -189,6 +189,7 @@ export const FILLS: Choice<ShapeFill>[] = [
 	{ value: "outline", name: "Outline", detail: "Only the edge. What is inside stays as it is." },
 	{ value: "tint", name: "Tinted", detail: "The edge, and a thin layer of the color inside." },
 	{ value: "solid", name: "Filled", detail: "Nothing inside can be seen." },
+	{ value: "spotlight", name: "Spotlight", detail: "What is inside stays bright. Everything around it turns dark." },
 ];
 export const PENS: Choice<"pen" | "marker">[] = [
 	{ value: "pen", name: "Pen", icon: "pencil", detail: "A solid line." },

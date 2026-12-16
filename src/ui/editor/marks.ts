@@ -14,7 +14,7 @@ import {
 
 export type ArrowEnds = "one" | "both" | "none";
 export type ShapeKind = "box" | "rounded" | "ellipse";
-export type ShapeFill = "outline" | "tint" | "solid";
+export type ShapeFill = "outline" | "tint" | "solid" | "spotlight";
 export type TextLook = "outline" | "label" | "plain";
 export type CoverKind = "solid" | "blur" | "pixelate";
 
@@ -190,15 +190,40 @@ function drawArrow(context: CanvasRenderingContext2D, { from, to, size, ends }: 
 	}
 }
 
-function drawShape(context: CanvasRenderingContext2D, { from, to, shape, fill, size }: ShapeMark): void {
+function shapePath(context: CanvasRenderingContext2D, { from, to, shape, size }: ShapeMark): void {
 	const { x, y, width, height } = boxBetween(from, to);
-	context.beginPath();
 	if (shape === "ellipse") context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
 	else if (shape === "rounded") roundedPath(context, { x, y, width, height }, size * 4);
-	else {
-		context.lineJoin = "miter";
-		context.rect(x, y, width, height);
+	else context.rect(x, y, width, height);
+}
+
+/** Darkens `area` except inside the spotlights. Where two of them overlap stays bright too. */
+export function drawSpotlights(context: CanvasRenderingContext2D, marks: readonly Mark[], area: Box): void {
+	const lit = marks.filter((mark) => mark.tool === "shape" && mark.fill === "spotlight") as ShapeMark[];
+	if (!lit.length) return;
+	context.save();
+	for (const mark of lit) {
+		context.beginPath();
+		context.rect(area.x, area.y, area.width, area.height);
+		// A circle would otherwise be joined to the corner of the area by a line.
+		const { x, y, width, height } = boxBetween(mark.from, mark.to);
+		context.moveTo(x + width, y + height / 2);
+		shapePath(context, mark);
+		context.clip("evenodd");
 	}
+	// Clear parts of the picture stay clear.
+	context.globalCompositeOperation = "source-atop";
+	context.fillStyle = "rgba(0, 0, 0, 0.6)";
+	context.fillRect(area.x, area.y, area.width, area.height);
+	context.restore();
+}
+
+function drawShape(context: CanvasRenderingContext2D, mark: ShapeMark): void {
+	const { shape, fill } = mark;
+	if (fill === "spotlight") return;
+	context.beginPath();
+	if (shape === "box") context.lineJoin = "miter";
+	shapePath(context, mark);
 	if (fill !== "outline") {
 		context.globalAlpha = fill === "tint" ? 0.25 : 1;
 		context.fill();

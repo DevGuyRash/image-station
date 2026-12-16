@@ -1,6 +1,6 @@
 import { ColorComponent } from "obsidian";
 import type { Tone } from "../../contracts";
-import { actionButton, icon, renderChoice, tip, type Choice } from "../controls";
+import { actionButton, icon, renderChoice, tip } from "../controls";
 import type { Size } from "./geometry";
 import type { CoverKind, Mark } from "./marks";
 import {
@@ -459,22 +459,21 @@ function renderMarks(panel: HTMLElement, desk: Desk): void {
 	}
 	if (kind === "text") renderChoice(options, "Letters", LOOKS, look.look, (value) => desk.restyle({ look: value }));
 	if (kind === "cover") {
-		renderChoice<CoverKind>(options, "Cover", COVERS as Choice<CoverKind>[], look.how, (how) =>
-			desk.restyle({ how }),
-		);
+		renderChoice<CoverKind>(options, "Cover", COVERS, look.how, (how) => desk.restyle({ how }));
 		options.createDiv({
 			cls: "ims-panel-hint",
 			text: COVERS.find(({ value }) => value === look.how)?.detail ?? "",
 		});
 	}
-	if (kind !== "cover" || look.how === "solid") {
+	const lit = kind === "shape" && look.fill === "spotlight";
+	if (!lit && (kind !== "cover" || look.how === "solid")) {
 		const row = section(panel, "Color").createDiv({
 			cls: "ims-swatches",
 			attr: { role: "group", "aria-label": "Color" },
 		});
 		swatches(row, look.color, (color) => desk.restyle({ color }));
 	}
-	if (kind !== "cover") {
+	if (!lit && kind !== "cover") {
 		const row = section(panel, kind === "text" || kind === "step" ? "Size" : "Thickness").createDiv({
 			cls: "ims-slider",
 		});

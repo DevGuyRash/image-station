@@ -1,17 +1,7 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { obsidianPage } from "wdio-obsidian-service";
 import { formatBytes } from "../../../src/ui/format";
-import {
-	chooseMenuItem,
-	createNote,
-	createPicture,
-	digest,
-	openTab,
-	paths,
-	press,
-	runs,
-	withPlugin,
-} from "../ui-helpers";
+import { createNote, createPicture, digest, openTab, paths, press, runs, withPlugin } from "../ui-helpers";
 
 const row = (name: string) =>
 	$(`//*[contains(@class,"ims-row") and @role="option"][.//*[contains(@class,"ims-row-name") and text()="${name}"]]`);

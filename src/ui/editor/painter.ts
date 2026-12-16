@@ -1,6 +1,6 @@
 import type { Cut, PictureEngine } from "../../contracts";
 import { apply, around, boxBetween, cornersOf, type Box, type Point, type Size } from "./geometry";
-import { drawMark, roundedPath } from "./marks";
+import { drawMark, drawSpotlights, roundedPath } from "./marks";
 import { borderWidth, outputSize, page, PLAIN_TONE, sameTone, viewSize, viewTurn, type EditState } from "./state";
 
 /** Part of the straightened picture, and how many canvas pixels one of its pixels gets. */
@@ -252,6 +252,8 @@ export class Painter {
 		context.translate(layer.region.x + layer.region.width / 2, layer.region.y + layer.region.height / 2);
 		context.transform(a, c, b, d, 0, 0);
 		context.drawImage(layer.canvas, -shown.width / 2, -shown.height / 2, shown.width, shown.height);
+		place(context, state, frame);
+		drawSpotlights(context, state.marks, cropping ? frame.region : crop);
 		if (!cropping) context.restore();
 		place(context, state, frame);
 		for (const mark of state.marks) if (mark.tool !== "cover" || mark.how === "solid") drawMark(context, mark);

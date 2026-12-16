@@ -274,6 +274,29 @@ describe("editing a picture", () => {
 		expect(spread(pixels.slice(16))).toBe(238);
 	});
 
+	it("darkens everything around the spotlights, not where they overlap and not what is clear", async () => {
+		await paint("page.png", 800, 600, [["#ffffff", 0, 0, 800, 500]]);
+		await openEditor("page.png");
+		await tool("shape");
+		await choose("ellipse");
+		await choose("spotlight");
+		await stroke([0.1, 0.1], [0.5, 0.5]);
+		await stroke([0.7, 0.1], [0.3, 0.5]);
+		await save();
+		const { pixels } = await look("page.png", [
+			[160, 180],
+			[320, 180],
+			[480, 180],
+			[320, 480],
+			[85, 65],
+			[400, 560],
+		]);
+		const dark = [102, 102, 102, 255];
+		expect(pixels.slice(0, 3)).toEqual([WHITE, WHITE, WHITE]);
+		expect(pixels.slice(3, 5)).toEqual([dark, dark]);
+		expect(pixels[5]![3]).toBe(0);
+	});
+
 	it("puts a border around a picture, saves it as another type, and notes follow", async () => {
 		await paint("shot.png", 1000, 500, [["#ffffff", 0, 0, 1000, 500]]);
 		await createNote("A.md", "![[shot.png]]\n");
@@ -324,6 +347,19 @@ describe("editing a picture", () => {
 		expect(Math.abs((ink.left + ink.right) / 2 - 1000)).toBeLessThan(4);
 		expect(Math.abs((ink.top + ink.bottom) / 2 - 750)).toBeLessThan(4);
 		expect(ink.right - ink.left).toBeLessThan(100);
+	});
+
+	it("cannot lose the picture off the board, however far it is moved", async () => {
+		await paint("plain.png", 800, 600, [["#ffffff", 0, 0, 800, 600]]);
+		await openEditor("plain.png");
+		await tool("move");
+		for (let i = 0; i < 4; i++) await stroke([0.2, 0.2], [0.98, 0.98]);
+		const overlap = await browser.execute(() => {
+			const board = document.querySelector(".ims-editor-board")!.getBoundingClientRect();
+			const shown = document.querySelector(".ims-editor-canvas")!.getBoundingClientRect();
+			return Math.min(shown.right, board.right) - Math.max(shown.left, board.left);
+		});
+		expect(overlap).toBeGreaterThan(50);
 	});
 
 	it("asks before throwing work away, and only then", async () => {

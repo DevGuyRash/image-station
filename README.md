@@ -10,8 +10,10 @@ Open the station from the ribbon, then drop in pictures or folders, or choose a 
 
 Two choices decide what happens, and they work together.
 
-- **File type.** **Best for each** tries several types on every picture and keeps the smallest that still looks the same. **Keep as is** shrinks a PNG as a PNG and a JPEG as a JPEG. Or turn everything into **WebP**, **AVIF**, **JPEG** or **PNG**.
-- **Detail to keep.** From **Every pixel**, which saves less and loses nothing unless you also scale the picture down, through **Highest** and **Balanced** to **Smallest**. With one of the named types you can set a quality number instead. [How it decides](docs/compression.md)
+- **File type.** **Best for each** tries several types on every picture and keeps the smallest that still looks the same. **Keep as is** shrinks a PNG as a PNG and a JPEG as a JPEG. Or turn everything into **WebP**, **AVIF**, **JPEG**, **PNG** or **GIF**, or redraw a logo as an **SVG** that stays sharp at any size.
+- **Detail to keep.** From **Every pixel**, which saves less and loses nothing unless you also scale the picture down, through **Highest** and **Balanced** to **Smallest**. **Under a size** finds the best looking file that stays under, say, 500 KB. With WebP, AVIF or JPEG you can set a quality number instead.
+
+**Take more time** searches much longer for the smallest file that still passes. [How it decides](docs/compression.md)
 
 If one picture needs something else, select it and choose **Only this one**. It keeps its own settings while you change the rest, until you let it follow the shared ones again.
 
@@ -21,9 +23,13 @@ SVG drawings stay drawings unless you ask, and pictures that Excalidraw or draw.
 
 Rest the pointer on any button to see what it does.
 
-It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF and HEIC. You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. Pictures turned into AVIF always lose them. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
+It reads PNG, JPEG, WebP, AVIF, GIF, SVG, BMP, ICO, TIFF, HEIC, JPEG XL, JPEG 2000, Photoshop (PSD), TGA, QOI, PNM, HDR and EXR. Pictures Obsidian cannot show become ones it can.
 
-You do not have to open the station. Right-click a picture or a folder to optimize it on the spot, or turn on **Optimize pictures as I add them** in the settings to shrink what you paste or drop into a note.
+You can also cap the longest side. Camera details such as the location are removed unless you keep them, even from a PNG, JPEG, WebP or SVG that cannot get any smaller. Pictures turned into AVIF, GIF or SVG always lose them. When a picture's type changes, every link to it changes with it, including in canvases, properties and Excalidraw notes.
+
+You do not have to open the station. Right-click a picture or a folder to optimize or convert it on the spot, or turn on **Optimize pictures as I add them** in the settings to shrink what you paste or drop into a note.
+
+For use outside Obsidian, **Save a copy as** in the same menu makes a PDF, TIFF, ICO, BMP or JPEG XL next to the picture. Select several pictures to put them in one PDF, a page each.
 
 ## Decide how big pictures look
 
@@ -41,9 +47,18 @@ The files stay as they are. If you turn the plugin off, pictures go back to Obsi
 
 ## Edit
 
-Crop, rotate, flip, resize, and adjust light and color. Add arrows, boxes, drawings and text, or cover up something private. Save over the picture or as a copy. After you cover something, Image Station offers to delete the uncovered original too.
+Right-click a picture and choose **Edit picture**.
 
-![The picture editor with a crop frame](docs/images/editor.webp)
+![The picture editor with arrows, numbered steps and a label on a photo](docs/images/editor.webp)
+
+- **Crop and turn.** Crop to any shape, straighten a horizon without empty corners, trim an even border, turn and mirror.
+- **Light and color.** **Improve it for me** looks at the picture and sets the sliders. Or pick one of the looks, each shown on your own picture, and adjust from there.
+- **Background.** Click the background to make it clear, and put a color behind it if you like.
+- **Draw.** Arrows, lines, boxes, circles, a pen, a highlighter, text you type right on the picture, and steps that number themselves. Everything can be moved, changed, copied and removed until you save.
+- **Cover up.** A solid cover hides something for good, and Image Station offers to delete the uncovered original too. Blurring and squares look softer, but text under them can sometimes still be worked out.
+- **Border.** Space around the picture, round corners and a shadow, to make a screenshot stand out.
+
+Scroll or pinch to zoom, hold the space bar to move around, and hold the eye to see the original. Save over the picture or as a copy, in the type you want, with the size shown before you do. **Copy** puts the result on the clipboard without saving anything.
 
 ## Tidy up
 
@@ -83,12 +98,13 @@ Until it is in Obsidian's directory, download `main.js`, `manifest.json` and `st
 
 ## Build it yourself
 
-With Node 22.13 or newer and pnpm 11:
+The compression, the rarer file types and the editor's pixel work are written in Rust and run as WebAssembly inside the plugin. You need Node 22.13 or newer, pnpm 11, [Rust](https://rustup.rs) and [wasm-pack](https://github.com/rustwasm/wasm-pack) 0.15 or newer:
 
 ```sh
 pnpm install
 pnpm run build
 pnpm run check
+pnpm run test:rust
 pnpm run e2e
 ```
 
