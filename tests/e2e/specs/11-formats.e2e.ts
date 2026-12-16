@@ -212,3 +212,125 @@ describe("Extra picture formats", () => {
 		}
 	});
 });
+
+describe("Vector tracing", () => {
+	it("keeps a smooth fill, a pointed hole and a transparent margin on a 1024px logo", async () => {
+		const samples = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(1024, 1024);
+			const ctx = canvas.getContext("2d")!;
+			ctx.beginPath();
+			ctx.roundRect(64, 64, 896, 896, 175);
+			ctx.moveTo(512, 260);
+			ctx.lineTo(650, 730);
+			ctx.lineTo(374, 730);
+			ctx.closePath();
+			const gradient = ctx.createLinearGradient(0, 64, 0, 960);
+			gradient.addColorStop(0, "#3050ff");
+			gradient.addColorStop(1, "#30f0ff");
+			ctx.fillStyle = gradient;
+			ctx.fill("evenodd");
+			const bytes = await (await canvas.convertToBlob()).arrayBuffer();
+			const results = [];
+			for (const detail of ["balanced", "highest", "smallest"] as const) {
+				const start = performance.now();
+				const out = await engine.optimize(bytes, "mark.png", { ...recipe, maxEdge: null, type: "svg", detail });
+				const ms = performance.now() - start;
+				if (out.status !== "optimized" || out.kind !== "svg") throw new Error("The logo was refused");
+				const text = new TextDecoder().decode(out.bytes);
+				if (!text.includes("<linearGradient") || text.includes("<image"))
+					throw new Error("The fill was flattened");
+				ctx.clearRect(0, 0, 1024, 1024);
+				ctx.drawImage(await createImageBitmap(await engine.preview(out.bytes.buffer, "mark.svg", 1024)), 0, 0);
+				const strip = ctx.getImageData(210, 160, 1, 704).data;
+				const greens = new Set<number>();
+				for (let i = 0; i < 704; i++) {
+					const green = strip[i * 4 + 1]!;
+					if (Math.abs(green - (80 + (160 * (i + 96.5)) / 896)) > 4) throw new Error("Wrong linear ramp");
+					greens.add(green);
+				}
+				const alpha = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[3];
+				results.push({
+					detail,
+					ms,
+					size: out.bytes.length,
+					steps: greens.size,
+					alpha: [alpha(0, 0), alpha(512, 248), alpha(512, 280), alpha(512, 740)],
+				});
+			}
+			return results;
+		}, DEFAULT_RECIPE);
+		console.log("1024px logo", JSON.stringify(samples));
+		for (const s of samples) {
+			expect(s.alpha).toEqual([0, 255, 0, 255]);
+			expect(s.steps).toBeGreaterThan(110);
+		}
+		expect(new Set(samples.map((s) => s.size)).size).toBe(3);
+	});
+	it("reopens radial shading, fine strokes and translucent edges at four times the size", async () => {
+		const result = await browser.executeObsidian(async ({ app }, recipe) => {
+			const { engine } = (app as unknown as { plugins: { plugins: Record<string, ImageStation> } }).plugins
+				.plugins["image-station"]!;
+			const canvas = new OffscreenCanvas(192, 192);
+			const ctx = canvas.getContext("2d")!;
+			const view = new OffscreenCanvas(768, 768).getContext("2d")!;
+			const samples = [];
+			for (const shape of ["radial", "ring", "line", "alpha"]) {
+				ctx.clearRect(0, 0, 192, 192);
+				ctx.beginPath();
+				if (shape === "radial") {
+					const fill = ctx.createRadialGradient(83, 88, 0, 83, 88, 90);
+					fill.addColorStop(0, "#ffe070");
+					fill.addColorStop(1, "#9f3040");
+					ctx.fillStyle = fill;
+					ctx.fillRect(0, 0, 192, 192);
+				} else if (shape === "ring") {
+					ctx.arc(96, 96, 74, 0, Math.PI * 2);
+					ctx.stroke();
+				} else if (shape === "line") {
+					ctx.fillStyle = "black";
+					ctx.fillRect(10, 95, 172, 1);
+				} else {
+					ctx.fillStyle = "rgba(10,40,80,0.5)";
+					ctx.fillRect(15, 25, 100, 100);
+				}
+				const bytes = await (await canvas.convertToBlob()).arrayBuffer();
+				const out = await engine.optimize(bytes, shape + ".png", {
+					...recipe,
+					type: "svg",
+					detail: "balanced",
+				});
+				if (out.status !== "optimized" || out.kind !== "svg") throw new Error("Lost " + shape);
+				const svg = new TextDecoder().decode(out.bytes);
+				if (shape === "radial" && !svg.includes("radialGradient")) throw new Error("Lost radial shading");
+				const img = new Image();
+				img.src = URL.createObjectURL(new Blob([out.bytes], { type: "image/svg+xml" }));
+				try {
+					await img.decode();
+					view.clearRect(0, 0, 768, 768);
+					view.drawImage(img, 0, 0, 768, 768);
+				} finally {
+					URL.revokeObjectURL(img.src);
+				}
+				const at = (x: number, y: number) => view.getImageData(x, y, 1, 1).data;
+				if (shape === "radial") samples.push(at(332, 352)[1]! > 210 && at(700, 352)[1]! < 60);
+				if (shape === "ring")
+					samples.push(
+						[0, 1, 2, 3].every(
+							(j) =>
+								at(
+									384 + 296 * Math.cos((j * Math.PI) / 2),
+									384 + 296 * Math.sin((j * Math.PI) / 2),
+								)[3]! > 200,
+						),
+					);
+				if (shape === "line")
+					samples.push(at(250, 379)[3] === 0 && at(250, 382)[3] === 255 && at(250, 384)[3] === 0);
+				if (shape === "alpha") samples.push(Math.abs(at(200, 200)[3]! - 128) <= 1 && at(200, 80)[3] === 0);
+			}
+			return samples;
+		}, DEFAULT_RECIPE);
+		expect(result).toEqual([true, true, true, true]);
+	});
+});
