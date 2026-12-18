@@ -13,6 +13,12 @@ The shared [release contract](docs/RELEASE-CONTRACT.md) does the publishing. Vie
 
 Passing workflows, a published release and acceptance into Obsidian's directory are separate results. Report each one only when it has happened.
 
+## Private installation from GitHub
+
+Private installation can proceed without waiting for Obsidian Community acceptance. Require the technically qualified signed source, verified build provenance, and verified immutable GitHub release and all three runtime files. Smoke-test the exact files in a disposable vault before installing or activating them in a live vault.
+
+Community release acceptance is still required for distribution through the Obsidian directory. A private install does not establish directory acceptance or change the submission and review process.
+
 ## Needed once
 
 - The repository is public, because build attestations do not exist for private personal repositories.
