@@ -105,7 +105,7 @@ Everything runs on your device. There is no account, tracking or advertising. Ou
 
 ## Install
 
-Until it is in Obsidian's directory, download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/DevGuyRash/image-station/releases/latest) into `.obsidian/plugins/image-station/` in your vault. Restart Obsidian and turn on **Image Station** under **Settings → Community plugins**. It needs Obsidian 1.13.4 or newer.
+For a [verified private install from GitHub](RELEASING.md#private-installation-from-github), download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/DevGuyRash/image-station/releases/latest) into `.obsidian/plugins/image-station/` in your vault. Restart Obsidian and turn on **Image Station** under **Settings → Community plugins**. It needs Obsidian 1.13.4 or newer.
 
 ## Build it yourself
 
